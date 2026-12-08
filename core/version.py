@@ -1,4 +1,4 @@
-VERSION = "1.2.9"
+VERSION = "1.2.10"
 COMMIT_SHA = "head"
 BUILD_DATE = "2026-12-08"
 

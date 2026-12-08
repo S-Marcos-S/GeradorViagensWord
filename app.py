@@ -20,6 +20,9 @@ from core.word_generator import (
     DEFAULT_CARRO_LUGARES,
     DEFAULT_VAN_NOME,
     DEFAULT_VAN_LUGARES,
+    DEFAULT_ONIBUS_NOME,
+    DEFAULT_ONIBUS_LUGARES,
+    VEICULOS_PADRAO,
 )
 from core.version import VERSION
 
@@ -99,8 +102,8 @@ def iniciar_gui():
 
     root = tk.Tk()
     root.title(f"Gerador de Listas de Viagens - Word (v{VERSION})")
-    root.geometry("720x810")
-    root.minsize(640, 740)
+    root.geometry("740x730")
+    root.minsize(650, 680)
 
     # Cores e Estilo
     bg_color = "#f4f6f9"
@@ -141,12 +144,12 @@ def iniciar_gui():
     last_generated_file = {"path": ""}
 
     # Layout Principal
-    main_frame = tk.Frame(root, bg=bg_color, padx=20, pady=20)
+    main_frame = tk.Frame(root, bg=bg_color, padx=18, pady=14)
     main_frame.pack(fill="both", expand=True)
 
     # Cabeçalho do App
     header_frame = tk.Frame(main_frame, bg=bg_color)
-    header_frame.pack(fill="x", pady=(0, 15))
+    header_frame.pack(fill="x", pady=(0, 10))
 
     header_text_frame = tk.Frame(header_frame, bg=bg_color)
     header_text_frame.pack(side="left", fill="x", expand=True)
@@ -313,10 +316,10 @@ def iniciar_gui():
         bg=card_bg,
         fg=primary_color,
         font=("Segoe UI", 10, "bold"),
-        padx=15,
-        pady=12,
+        padx=14,
+        pady=8,
     )
-    card_pdf.pack(fill="x", pady=(0, 10))
+    card_pdf.pack(fill="x", pady=(0, 8))
 
     pdf_entry_frame = tk.Frame(card_pdf, bg=card_bg)
     pdf_entry_frame.pack(fill="x")
@@ -347,8 +350,8 @@ def iniciar_gui():
     btn_browse_pdf.pack(side="right")
 
     # Card 2: Pasta de Saída
-    card_out = tk.LabelFrame(main_frame, text=" 2. Pasta de Destino do Arquivo Word ", bg=card_bg, fg=primary_color, font=("Segoe UI", 10, "bold"), padx=15, pady=12)
-    card_out.pack(fill="x", pady=(0, 10))
+    card_out = tk.LabelFrame(main_frame, text=" 2. Pasta de Destino do Arquivo Word ", bg=card_bg, fg=primary_color, font=("Segoe UI", 10, "bold"), padx=14, pady=8)
+    card_out.pack(fill="x", pady=(0, 8))
 
     out_entry_frame = tk.Frame(card_out, bg=card_bg)
     out_entry_frame.pack(fill="x")
@@ -365,8 +368,8 @@ def iniciar_gui():
     btn_browse_out.pack(side="right")
 
     # Card 3: Informações Detectadas da Viagem (Preview editável)
-    card_preview = tk.LabelFrame(main_frame, text=" 3. Dados Detectados da Viagem ", bg=card_bg, fg=primary_color, font=("Segoe UI", 10, "bold"), padx=15, pady=10)
-    card_preview.pack(fill="both", expand=True, pady=(0, 10))
+    card_preview = tk.LabelFrame(main_frame, text=" 3. Dados Detectados da Viagem ", bg=card_bg, fg=primary_color, font=("Segoe UI", 10, "bold"), padx=14, pady=8)
+    card_preview.pack(fill="both", expand=True, pady=(0, 8))
 
     info_grid = tk.Frame(card_preview, bg=card_bg)
     info_grid.pack(fill="both", expand=True)
@@ -375,48 +378,102 @@ def iniciar_gui():
     destino_var = tk.StringVar(value="")
     data_var = tk.StringVar(value="")
     hora_var = tk.StringVar(value="")
+    veiculo_principal_var = tk.StringVar(value=DEFAULT_ONIBUS_NOME)
+    vagas_principal_var = tk.StringVar(value=str(DEFAULT_ONIBUS_LUGARES))
+    qtd_passageiros_var = tk.StringVar(value="0")
 
     lbl_dest_t = ttk.Label(info_grid, text="Destino:", style="CardBody.TLabel")
-    lbl_dest_t.grid(row=0, column=0, sticky="w", pady=3)
+    lbl_dest_t.grid(row=0, column=0, sticky="w", pady=2)
     entry_dest = tk.Entry(info_grid, textvariable=destino_var, font=("Segoe UI", 10, "bold"), fg="#0369a1", bg="#f8fafc", state="disabled")
-    entry_dest.grid(row=0, column=1, sticky="ew", padx=(10, 0), pady=3, ipady=2)
+    entry_dest.grid(row=0, column=1, sticky="ew", padx=(10, 0), pady=2, ipady=2)
 
-    lbl_data_t = ttk.Label(info_grid, text="Data da Viagem:", style="CardBody.TLabel")
-    lbl_data_t.grid(row=1, column=0, sticky="w", pady=3)
+    lbl_data_t = ttk.Label(info_grid, text="Data / Saída:", style="CardBody.TLabel")
+    lbl_data_t.grid(row=1, column=0, sticky="w", pady=2)
     data_frame = tk.Frame(info_grid, bg=card_bg)
-    data_frame.grid(row=1, column=1, sticky="ew", padx=(10, 0), pady=3)
-    entry_data = tk.Entry(data_frame, textvariable=data_var, width=14, font=("Segoe UI", 10, "bold"), fg="#0369a1", bg="#f8fafc", state="disabled")
+    data_frame.grid(row=1, column=1, sticky="ew", padx=(10, 0), pady=2)
+    entry_data = tk.Entry(data_frame, textvariable=data_var, width=12, font=("Segoe UI", 10, "bold"), fg="#0369a1", bg="#f8fafc", state="disabled")
     entry_data.pack(side="left", ipady=2)
     lbl_dia_v = ttk.Label(data_frame, text="", style="InfoVal.TLabel")
-    lbl_dia_v.pack(side="left", padx=(8, 0))
+    lbl_dia_v.pack(side="left", padx=(6, 14))
+    ttk.Label(data_frame, text="Saída:", style="CardBody.TLabel").pack(side="left")
+    entry_hora = tk.Entry(data_frame, textvariable=hora_var, width=8, font=("Segoe UI", 10, "bold"), fg="#0369a1", bg="#f8fafc", state="disabled")
+    entry_hora.pack(side="left", padx=(6, 4), ipady=2)
+    ttk.Label(data_frame, text="HRS", style="CardBody.TLabel").pack(side="left")
 
-    lbl_saida_t = ttk.Label(info_grid, text="Horário de Saída:", style="CardBody.TLabel")
-    lbl_saida_t.grid(row=2, column=0, sticky="w", pady=3)
-    hora_frame = tk.Frame(info_grid, bg=card_bg)
-    hora_frame.grid(row=2, column=1, sticky="ew", padx=(10, 0), pady=3)
-    entry_hora = tk.Entry(hora_frame, textvariable=hora_var, width=10, font=("Segoe UI", 10, "bold"), fg="#0369a1", bg="#f8fafc", state="disabled")
-    entry_hora.pack(side="left", ipady=2)
-    ttk.Label(hora_frame, text="HRS", style="CardBody.TLabel").pack(side="left", padx=(6, 0))
-
-    lbl_total_t = ttk.Label(info_grid, text="Total de Passageiros:", style="CardBody.TLabel")
-    lbl_total_t.grid(row=3, column=0, sticky="w", pady=3)
-    lbl_total_v = ttk.Label(info_grid, text="-", style="InfoVal.TLabel")
-    lbl_total_v.grid(row=3, column=1, sticky="w", padx=10, pady=3)
+    lbl_veic_t = ttk.Label(info_grid, text="Veículo / Vagas:", style="CardBody.TLabel")
+    lbl_veic_t.grid(row=2, column=0, sticky="w", pady=2)
+    veic_frame = tk.Frame(info_grid, bg=card_bg)
+    veic_frame.grid(row=2, column=1, sticky="ew", padx=(10, 0), pady=2)
+    combo_veiculo = ttk.Combobox(
+        veic_frame,
+        textvariable=veiculo_principal_var,
+        values=list(VEICULOS_PADRAO.keys()),
+        width=16,
+        state="disabled",
+        font=("Segoe UI", 10),
+    )
+    combo_veiculo.pack(side="left")
+    ttk.Label(veic_frame, text="Vagas:", style="CardBody.TLabel").pack(side="left", padx=(10, 4))
+    spin_vagas = tk.Spinbox(
+        veic_frame,
+        from_=1,
+        to=99,
+        textvariable=vagas_principal_var,
+        width=4,
+        font=("Segoe UI", 10, "bold"),
+        bg="#f8fafc",
+        state="disabled",
+    )
+    spin_vagas.pack(side="left", ipady=2)
+    ttk.Label(veic_frame, text="Passag.:", style="CardBody.TLabel").pack(side="left", padx=(10, 4))
+    spin_qtd_pacs = tk.Spinbox(
+        veic_frame,
+        from_=0,
+        to=999,
+        textvariable=qtd_passageiros_var,
+        width=4,
+        font=("Segoe UI", 10, "bold"),
+        bg="#f8fafc",
+        state="disabled",
+    )
+    spin_qtd_pacs.pack(side="left", ipady=2)
+    lbl_total_v = ttk.Label(veic_frame, text="-", style="InfoVal.TLabel")
+    lbl_total_v.pack(side="left", padx=(8, 0))
 
     lbl_cols_t = ttk.Label(info_grid, text="Colunas Mapeadas:", style="CardBody.TLabel")
-    lbl_cols_t.grid(row=4, column=0, sticky="w", pady=3)
+    lbl_cols_t.grid(row=3, column=0, sticky="w", pady=2)
     cols_frame = tk.Frame(info_grid, bg=card_bg)
-    cols_frame.grid(row=4, column=1, sticky="ew", padx=(10, 0), pady=3)
+    cols_frame.grid(row=3, column=1, sticky="ew", padx=(10, 0), pady=2)
     cols_frame.columnconfigure(0, weight=1)
-    lbl_cols_v = ttk.Label(cols_frame, text="-", style="CardBody.TLabel", wraplength=350)
+    lbl_cols_v = ttk.Label(cols_frame, text="-", style="CardBody.TLabel", wraplength=340)
     lbl_cols_v.grid(row=0, column=0, sticky="w")
     btn_mapear_cols = ttk.Button(cols_frame, text="Mapear Colunas...", style="Secondary.TButton", state="disabled")
     btn_mapear_cols.grid(row=0, column=1, sticky="e", padx=(8, 0))
 
     lbl_nome_arq_t = ttk.Label(info_grid, text="Nome do Arquivo Word:", style="CardBody.TLabel")
-    lbl_nome_arq_t.grid(row=5, column=0, sticky="w", pady=3)
+    lbl_nome_arq_t.grid(row=4, column=0, sticky="w", pady=2)
     lbl_nome_arq_v = ttk.Label(info_grid, text="-", style="InfoVal.TLabel")
-    lbl_nome_arq_v.grid(row=5, column=1, sticky="w", padx=10, pady=3)
+    lbl_nome_arq_v.grid(row=4, column=1, sticky="w", padx=10, pady=2)
+
+    def _resolver_vagas_padrao(nome_veic: str) -> Optional[int]:
+        chave = " ".join((nome_veic or "").split()).upper()
+        if chave in VEICULOS_PADRAO:
+            return VEICULOS_PADRAO[chave]
+        if chave == "ONIBUS":
+            return DEFAULT_ONIBUS_LUGARES
+        return None
+
+    def _ao_selecionar_veiculo_principal(_event=None):
+        if extracted_data.get("formato_origem") != "tabela_generica":
+            return
+        vagas_padrao = _resolver_vagas_padrao(veiculo_principal_var.get())
+        if vagas_padrao is not None:
+            vagas_principal_var.set(str(vagas_padrao))
+            total_disp = int(extracted_data.get("total_disponiveis", 0))
+            qtd_principal = min(vagas_padrao, total_disp)
+            qtd_passageiros_var.set(str(qtd_principal))
+
+    combo_veiculo.bind("<<ComboboxSelected>>", _ao_selecionar_veiculo_principal)
 
     def atualizar_resumo_nome_arquivo(*_args):
         if not extracted_data:
@@ -428,17 +485,17 @@ def iniciar_gui():
     destino_var.trace_add("write", atualizar_resumo_nome_arquivo)
     data_var.trace_add("write", atualizar_resumo_nome_arquivo)
 
-    # Card 4: Viagem Adicional (Van ou Carro Pequeno)
+    # Card 4: Viagem Adicional (Carro Pequeno, Van ou Ônibus)
     card_extra = tk.LabelFrame(
         main_frame,
         text=" 4. Viagem Adicional (Acrescentar Folha - Opcional) ",
         bg=card_bg,
         fg=primary_color,
         font=("Segoe UI", 10, "bold"),
-        padx=15,
-        pady=10,
+        padx=14,
+        pady=8,
     )
-    card_extra.pack(fill="x", pady=(0, 12))
+    card_extra.pack(fill="x", pady=(0, 8))
 
     extra_grid = tk.Frame(card_extra, bg=card_bg)
     extra_grid.pack(fill="x")
@@ -508,16 +565,17 @@ def iniciar_gui():
 
     criar_linha_veiculo_extra(0, "Carro Pequeno", DEFAULT_CARRO_NOME, DEFAULT_CARRO_LUGARES)
     criar_linha_veiculo_extra(1, "Van", DEFAULT_VAN_NOME, DEFAULT_VAN_LUGARES)
+    criar_linha_veiculo_extra(2, "Ônibus", DEFAULT_ONIBUS_NOME, DEFAULT_ONIBUS_LUGARES)
 
     lbl_extra_hint = tk.Label(
         card_extra,
-        text="Marque para incluir uma nova folha com o mesmo modelo da viagem do ônibus (pode editar nome e lugares).",
+        text="Marque para incluir folhas adicionais com o mesmo modelo da viagem principal (pode editar título e lugares).",
         bg=card_bg,
         fg=muted_color,
         font=("Segoe UI", 8, "italic"),
         anchor="w",
     )
-    lbl_extra_hint.pack(fill="x", pady=(4, 0))
+    lbl_extra_hint.pack(fill="x", pady=(3, 0))
 
     def _formatar_resumo_colunas(dados: Dict[str, Any]) -> str:
         if dados.get("formato_origem") == "mapa_viagem_pdf":
@@ -617,6 +675,7 @@ def iniciar_gui():
                 messagebox.showwarning("Atenção", "Selecione a coluna correspondente a 'Paciente / Nome'.", parent=modal)
                 return
 
+            tinha_nome = "nome" in extracted_data.get("mapeamento_colunas", {})
             extracted_data["clinica_padrao"] = clinica_padrao_var.get().strip()
             atualizado = reaplicar_dados_viagem(
                 extracted_data,
@@ -627,16 +686,142 @@ def iniciar_gui():
             )
             extracted_data.clear()
             extracted_data.update(atualizado)
-            lbl_total_v.config(text=f"{extracted_data['total_passageiros']} passageiros")
+            total_disp = int(extracted_data.get("total_disponiveis", 0))
+            spin_qtd_pacs.config(to=max(0, total_disp))
+            try:
+                vagas_atual = int(vagas_principal_var.get().strip())
+            except ValueError:
+                vagas_atual = DEFAULT_ONIBUS_LUGARES
+                vagas_principal_var.set(str(vagas_atual))
+            qtd_passageiros_var.set(str(min(vagas_atual, total_disp)))
+            lbl_total_v.config(text=f"(de {total_disp} no arquivo)")
             lbl_cols_v.config(text=_formatar_resumo_colunas(extracted_data))
             btn_gerar.config(state="normal")
             status_var.set("Colunas atualizadas! Clique em 'Gerar Documento Word'.")
             modal.destroy()
+            if not tinha_nome:
+                perguntar_configuracao_veiculo()
 
         ttk.Button(btn_box_m, text="Aplicar Mapeamento", command=aplicar_mapeamento, style="Action.TButton").pack(side="left")
         ttk.Button(btn_box_m, text="Cancelar", command=modal.destroy, style="Secondary.TButton").pack(side="right")
 
     btn_mapear_cols.config(command=abrir_mapeamento_colunas)
+
+    def perguntar_configuracao_veiculo():
+        if extracted_data.get("formato_origem") != "tabela_generica":
+            return
+
+        total_disp = int(extracted_data.get("total_disponiveis", 0))
+        modal = tk.Toplevel(root)
+        modal.title("Configurar Veículo e Passageiros")
+        modal.geometry("490x295")
+        modal.resizable(False, False)
+        modal.configure(bg=bg_color)
+        modal.transient(root)
+        modal.grab_set()
+
+        try:
+            root_x = root.winfo_rootx()
+            root_y = root.winfo_rooty()
+            root_w = root.winfo_width()
+            root_h = root.winfo_height()
+            modal.geometry(f"+{root_x + max(0, (root_w - 490) // 2)}+{root_y + max(0, (root_h - 295) // 2)}")
+        except Exception:
+            pass
+
+        frame_v = tk.Frame(modal, bg=bg_color, padx=18, pady=16)
+        frame_v.pack(fill="both", expand=True)
+        frame_v.columnconfigure(1, weight=1)
+
+        ttk.Label(
+            frame_v,
+            text=f"Foram encontrados {total_disp} passageiros no documento.\nInforme os dados do veículo para esta viagem:",
+            style="CardBody.TLabel",
+            wraplength=450,
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 12))
+
+        veic_atual = veiculo_principal_var.get().strip() or DEFAULT_ONIBUS_NOME
+        v_var = tk.StringVar(value=veic_atual)
+        vag_var = tk.StringVar(value=vagas_principal_var.get().strip() or str(DEFAULT_ONIBUS_LUGARES))
+        qtd_var = tk.StringVar(value=qtd_passageiros_var.get().strip() or str(min(DEFAULT_ONIBUS_LUGARES, total_disp)))
+
+        ttk.Label(frame_v, text="1. Qual veículo será usado?", style="CardBody.TLabel").grid(row=1, column=0, sticky="w", pady=5, padx=(0, 10))
+        cb_veic = ttk.Combobox(frame_v, textvariable=v_var, values=list(VEICULOS_PADRAO.keys()), font=("Segoe UI", 10))
+        cb_veic.grid(row=1, column=1, sticky="ew", pady=5)
+
+        ttk.Label(frame_v, text="2. Quantas vagas tem no veículo?", style="CardBody.TLabel").grid(row=2, column=0, sticky="w", pady=5, padx=(0, 10))
+        sp_vag = tk.Spinbox(frame_v, from_=1, to=99, textvariable=vag_var, width=8, font=("Segoe UI", 10, "bold"), bg="#f8fafc")
+        sp_vag.grid(row=2, column=1, sticky="w", pady=5, ipady=2)
+
+        ttk.Label(frame_v, text="3. Quantos passageiros colocar na viagem?", style="CardBody.TLabel").grid(row=3, column=0, sticky="w", pady=5, padx=(0, 10))
+        qtd_box = tk.Frame(frame_v, bg=bg_color)
+        qtd_box.grid(row=3, column=1, sticky="w", pady=5)
+        sp_qtd = tk.Spinbox(qtd_box, from_=0, to=max(0, total_disp), textvariable=qtd_var, width=8, font=("Segoe UI", 10, "bold"), bg="#f8fafc")
+        sp_qtd.pack(side="left", ipady=2)
+        ttk.Label(qtd_box, text=f"de {total_disp} disponíveis", style="CardBody.TLabel").pack(side="left", padx=(8, 0))
+
+        def ao_mudar_veiculo_modal(_event=None):
+            padrao = _resolver_vagas_padrao(v_var.get())
+            if padrao is not None:
+                vag_var.set(str(padrao))
+                qtd_var.set(str(min(padrao, total_disp)))
+
+        cb_veic.bind("<<ComboboxSelected>>", ao_mudar_veiculo_modal)
+
+        tk.Label(
+            frame_v,
+            text="Ao selecionar o veículo as vagas e a quantidade são preenchidas automaticamente (editáveis).",
+            bg=bg_color,
+            fg=muted_color,
+            font=("Segoe UI", 8, "italic"),
+            wraplength=450,
+            anchor="w",
+            justify="left",
+        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 12))
+
+        btn_box_v = tk.Frame(frame_v, bg=bg_color)
+        btn_box_v.grid(row=5, column=0, columnspan=2, sticky="ew")
+
+        def confirmar_veiculo():
+            nome_veic = v_var.get().strip().upper()
+            if not nome_veic:
+                messagebox.showwarning("Atenção", "Informe qual veículo será usado.", parent=modal)
+                return
+            try:
+                vagas_n = int(vag_var.get().strip())
+                qtd_n = int(qtd_var.get().strip())
+            except ValueError:
+                messagebox.showwarning("Atenção", "Vagas e quantidade de passageiros devem ser números inteiros.", parent=modal)
+                return
+            if vagas_n <= 0:
+                messagebox.showwarning("Atenção", "A quantidade de vagas do veículo deve ser maior que zero.", parent=modal)
+                return
+            if qtd_n < 0 or qtd_n > total_disp:
+                messagebox.showwarning("Atenção", f"A quantidade de passageiros deve estar entre 0 e {total_disp}.", parent=modal)
+                return
+            if qtd_n > vagas_n:
+                messagebox.showwarning(
+                    "Atenção",
+                    f"A quantidade de passageiros ({qtd_n}) não pode ultrapassar as vagas do veículo ({vagas_n}).",
+                    parent=modal,
+                )
+                return
+
+            veiculo_principal_var.set(nome_veic)
+            vagas_principal_var.set(str(vagas_n))
+            qtd_passageiros_var.set(str(qtd_n))
+            atualizado = reaplicar_dados_viagem(
+                extracted_data,
+                veiculo_titulo=nome_veic,
+                vagas_veiculo=vagas_n,
+                qtd_passageiros=qtd_n,
+            )
+            extracted_data.clear()
+            extracted_data.update(atualizado)
+            modal.destroy()
+
+        ttk.Button(btn_box_v, text="Confirmar", command=confirmar_veiculo, style="Action.TButton").pack(side="left")
+        ttk.Button(btn_box_v, text="Fechar", command=modal.destroy, style="Secondary.TButton").pack(side="right")
 
     def carregar_preview(caminho_arquivo):
         try:
@@ -652,13 +837,27 @@ def iniciar_gui():
             data_var.set(dados["data_viagem"])
             hora_var.set(dados["hora_saida"])
             lbl_dia_v.config(text=f"({dados['dia_semana']})")
-            lbl_total_v.config(text=f"{dados['total_passageiros']} passageiros")
             lbl_cols_v.config(text=_formatar_resumo_colunas(dados))
             lbl_nome_arq_v.config(text=dados["filename_sugerido"])
 
             if dados.get("formato_origem") == "tabela_generica":
+                total_disp = int(dados.get("total_disponiveis", 0))
+                combo_veiculo.config(state="normal")
+                spin_vagas.config(state="normal")
+                spin_qtd_pacs.config(state="normal", to=max(0, total_disp))
+                veiculo_principal_var.set(DEFAULT_ONIBUS_NOME)
+                vagas_principal_var.set(str(DEFAULT_ONIBUS_LUGARES))
+                qtd_passageiros_var.set(str(min(DEFAULT_ONIBUS_LUGARES, total_disp)))
+                lbl_total_v.config(text=f"(de {total_disp} no arquivo)")
                 btn_mapear_cols.config(state="normal")
             else:
+                combo_veiculo.config(state="disabled")
+                spin_vagas.config(state="disabled")
+                spin_qtd_pacs.config(state="disabled")
+                veiculo_principal_var.set(DEFAULT_ONIBUS_NOME)
+                vagas_principal_var.set("-")
+                qtd_passageiros_var.set(str(dados["total_passageiros"]))
+                lbl_total_v.config(text=f"({dados['total_passageiros']} no mapa)")
                 btn_mapear_cols.config(state="disabled")
 
             if dados.get("formato_origem") == "tabela_generica" and "nome" not in dados.get("mapeamento_colunas", {}):
@@ -673,6 +872,8 @@ def iniciar_gui():
             else:
                 btn_gerar.config(state="normal")
                 status_var.set("Arquivo analisado com sucesso! Confira os dados e clique em 'Gerar Documento Word'.")
+                if dados.get("formato_origem") == "tabela_generica":
+                    perguntar_configuracao_veiculo()
         except Exception as e:
             messagebox.showerror("Erro ao ler arquivo", f"Não foi possível ler as informações do documento:\n{e}")
             status_var.set("Erro ao analisar o arquivo selecionado.")
@@ -835,6 +1036,37 @@ def iniciar_gui():
             messagebox.showwarning("Atenção", str(ve))
             return
 
+        veiculo_titulo_arg = None
+        vagas_veiculo_arg = None
+        qtd_passageiros_arg = None
+        if extracted_data.get("formato_origem") == "tabela_generica":
+            veic_txt = veiculo_principal_var.get().strip().upper()
+            if not veic_txt:
+                messagebox.showwarning("Atenção", "Informe qual veículo será usado na viagem.")
+                return
+            total_disp = int(extracted_data.get("total_disponiveis", 0))
+            try:
+                vagas_n = int(vagas_principal_var.get().strip())
+                qtd_n = int(qtd_passageiros_var.get().strip())
+            except ValueError:
+                messagebox.showwarning("Atenção", "Vagas e quantidade de passageiros devem ser números inteiros.")
+                return
+            if vagas_n <= 0:
+                messagebox.showwarning("Atenção", "A quantidade de vagas do veículo deve ser maior que zero.")
+                return
+            if qtd_n < 0 or qtd_n > total_disp:
+                messagebox.showwarning("Atenção", f"A quantidade de passageiros deve estar entre 0 e {total_disp}.")
+                return
+            if qtd_n > vagas_n:
+                messagebox.showwarning(
+                    "Atenção",
+                    f"A quantidade de passageiros ({qtd_n}) não pode ultrapassar as vagas do veículo ({vagas_n}).",
+                )
+                return
+            veiculo_titulo_arg = veic_txt
+            vagas_veiculo_arg = vagas_n
+            qtd_passageiros_arg = qtd_n
+
         try:
             btn_gerar.config(state="disabled")
             status_var.set("Gerando documento Word...")
@@ -845,6 +1077,9 @@ def iniciar_gui():
                 destino=destino_var.get(),
                 data_viagem=data_var.get(),
                 hora_saida=hora_var.get(),
+                veiculo_titulo=veiculo_titulo_arg,
+                vagas_veiculo=vagas_veiculo_arg,
+                qtd_passageiros=qtd_passageiros_arg,
             )
             extracted_data.clear()
             extracted_data.update(dados_finais)
@@ -912,6 +1147,7 @@ def main():
         parser.add_argument("output_dir", nargs="?", default=None, help="Pasta de destino (opcional)")
         parser.add_argument("--carro", action="store_true", help="Acrescentar folha de Carro Pequeno (6 lugares)")
         parser.add_argument("--van", action="store_true", help="Acrescentar folha de Van (15 lugares)")
+        parser.add_argument("--onibus", action="store_true", help="Acrescentar folha de Ônibus (46 lugares)")
         parser.add_argument(
             "--extra",
             action="append",
@@ -919,6 +1155,9 @@ def main():
             metavar="NOME:LUGARES",
             help="Acrescentar folha adicional customizada (ex: 'CARRO PEQUENO:6')",
         )
+        parser.add_argument("--veiculo", default=None, help="Nome do veículo principal (ex: 'VAN', 'ÔNIBUS')")
+        parser.add_argument("--vagas", type=int, default=None, help="Quantidade de vagas do veículo principal")
+        parser.add_argument("--qtd-passageiros", type=int, default=None, help="Quantidade de passageiros do documento a incluir")
         args = parser.parse_args()
 
         viagens_extras = []
@@ -927,6 +1166,8 @@ def main():
                 viagens_extras.append({"nome": DEFAULT_CARRO_NOME, "lugares": DEFAULT_CARRO_LUGARES})
             if args.van:
                 viagens_extras.append({"nome": DEFAULT_VAN_NOME, "lugares": DEFAULT_VAN_LUGARES})
+            if args.onibus:
+                viagens_extras.append({"nome": DEFAULT_ONIBUS_NOME, "lugares": DEFAULT_ONIBUS_LUGARES})
             for item in args.extra:
                 viagens_extras.append(_parse_extra_cli(item))
         except Exception as e:
@@ -935,7 +1176,28 @@ def main():
 
         print(f"Processando arquivo: {args.arquivo}")
         try:
-            out_file = processar_arquivo(args.arquivo, output_dir=args.output_dir, viagens_extras=viagens_extras)
+            dados_override = None
+            if args.veiculo or args.vagas is not None or args.qtd_passageiros is not None:
+                dados_cli = extrair_dados_documento(args.arquivo)
+                veic_cli = args.veiculo.strip().upper() if args.veiculo else None
+                vagas_cli = args.vagas
+                if vagas_cli is None and veic_cli and veic_cli in VEICULOS_PADRAO:
+                    vagas_cli = VEICULOS_PADRAO[veic_cli]
+                qtd_cli = args.qtd_passageiros
+                if qtd_cli is None and vagas_cli is not None:
+                    qtd_cli = min(vagas_cli, int(dados_cli.get("total_disponiveis", 0)))
+                dados_override = reaplicar_dados_viagem(
+                    dados_cli,
+                    veiculo_titulo=veic_cli,
+                    vagas_veiculo=vagas_cli,
+                    qtd_passageiros=qtd_cli,
+                )
+            out_file = processar_arquivo(
+                args.arquivo,
+                output_dir=args.output_dir,
+                viagens_extras=viagens_extras,
+                dados_override=dados_override,
+            )
             print(f"Sucesso! Arquivo gerado em: {out_file}")
         except Exception as e:
             print(f"Erro: {e}", file=sys.stderr)

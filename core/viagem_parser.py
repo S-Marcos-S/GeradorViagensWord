@@ -152,7 +152,12 @@ def _extrair_mapa_viagem_de_texto(full_text: str) -> Dict[str, Any]:
         "motorista": motorista,
         "veiculo": veiculo,
         "total_passageiros": len(all_passengers),
+        "total_disponiveis": len(all_passengers),
         "passageiros": all_passengers,
+        "passageiros_todos": all_passengers,
+        "veiculo_titulo": "",
+        "vagas_veiculo": None,
+        "qtd_passageiros": len(all_passengers),
         "filename_sugerido": filename_sugerido,
         "formato_origem": "mapa_viagem_pdf",
         "colunas_origem": [],
@@ -224,7 +229,12 @@ def extrair_dados_documento(
         "motorista": "",
         "veiculo": "",
         "total_passageiros": len(passageiros),
+        "total_disponiveis": len(passageiros),
         "passageiros": passageiros,
+        "passageiros_todos": list(passageiros),
+        "veiculo_titulo": "",
+        "vagas_veiculo": None,
+        "qtd_passageiros": len(passageiros),
         "filename_sugerido": filename_sugerido,
         "formato_origem": "tabela_generica",
         "colunas_origem": colunas_origem,
@@ -240,8 +250,11 @@ def reaplicar_dados_viagem(
     data_viagem: Optional[str] = None,
     hora_saida: Optional[str] = None,
     novo_mapeamento: Optional[Dict[str, int]] = None,
+    veiculo_titulo: Optional[str] = None,
+    vagas_veiculo: Optional[int] = None,
+    qtd_passageiros: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Atualiza metadados editados na interface ou um novo mapeamento de colunas."""
+    """Atualiza metadados editados na interface, veículo/vagas/quantidade ou mapeamento de colunas."""
     atualizado = dict(dados)
 
     if destino is not None:
@@ -258,15 +271,38 @@ def reaplicar_dados_viagem(
     atualizado["filename_sugerido"] = filename_sugerido
 
     if novo_mapeamento is not None and atualizado.get("formato_origem") == "tabela_generica":
-        passageiros = montar_passageiros_de_tabela(
+        passageiros_todos = montar_passageiros_de_tabela(
             colunas_origem=atualizado.get("colunas_origem", []),
             linhas_dados=atualizado.get("linhas_dados", []),
             mapeamento=novo_mapeamento,
             clinica_padrao=atualizado.get("clinica_padrao", ""),
         )
         atualizado["mapeamento_colunas"] = dict(novo_mapeamento)
-        atualizado["passageiros"] = passageiros
-        atualizado["total_passageiros"] = len(passageiros)
+        atualizado["passageiros_todos"] = passageiros_todos
+        atualizado["total_disponiveis"] = len(passageiros_todos)
+        atualizado["passageiros"] = list(passageiros_todos)
+        atualizado["total_passageiros"] = len(passageiros_todos)
+
+    if veiculo_titulo is not None:
+        atualizado["veiculo_titulo"] = " ".join(veiculo_titulo.split()).upper()
+
+    if vagas_veiculo is not None:
+        atualizado["vagas_veiculo"] = vagas_veiculo
+
+    todos = atualizado.get("passageiros_todos")
+    if todos is None:
+        todos = atualizado.get("passageiros", [])
+
+    if qtd_passageiros is not None:
+        qtd_lim = max(0, min(int(qtd_passageiros), len(todos)))
+        atualizado["qtd_passageiros"] = qtd_lim
+        atualizado["passageiros"] = list(todos[:qtd_lim])
+        atualizado["total_passageiros"] = len(atualizado["passageiros"])
+    elif novo_mapeamento is not None and atualizado.get("qtd_passageiros") is not None:
+        qtd_lim = max(0, min(int(atualizado["qtd_passageiros"]), len(todos)))
+        atualizado["qtd_passageiros"] = qtd_lim
+        atualizado["passageiros"] = list(todos[:qtd_lim])
+        atualizado["total_passageiros"] = len(atualizado["passageiros"])
 
     return atualizado
 

@@ -15,6 +15,14 @@ DEFAULT_CARRO_NOME = "CARRO PEQUENO"
 DEFAULT_CARRO_LUGARES = 6
 DEFAULT_VAN_NOME = "VAN"
 DEFAULT_VAN_LUGARES = 15
+DEFAULT_ONIBUS_NOME = "ÔNIBUS"
+DEFAULT_ONIBUS_LUGARES = 46
+
+VEICULOS_PADRAO = {
+    DEFAULT_ONIBUS_NOME: DEFAULT_ONIBUS_LUGARES,
+    DEFAULT_VAN_NOME: DEFAULT_VAN_LUGARES,
+    DEFAULT_CARRO_NOME: DEFAULT_CARRO_LUGARES,
+}
 
 
 def _configurar_paragrafo_titulo(
@@ -322,11 +330,27 @@ def gerar_documento_word(
     p_sub_proto = copy.deepcopy(doc.paragraphs[1]._p) if len(doc.paragraphs) > 1 else None
     p_spacer_proto = copy.deepcopy(doc.paragraphs[2]._p) if len(doc.paragraphs) > 2 else None
 
-    # Atualiza os parágrafos de título da folha principal (ônibus)
+    # Atualiza os parágrafos de título da folha principal
+    veiculo_titulo = str(dados_viagem.get("veiculo_titulo", "")).strip().upper()
+    vagas_veiculo = dados_viagem.get("vagas_veiculo")
+    if vagas_veiculo is not None:
+        try:
+            vagas_int = int(vagas_veiculo)
+            linhas_em_branco_principal = max(0, vagas_int - len(passageiros))
+        except (TypeError, ValueError):
+            linhas_em_branco_principal = linhas_em_branco_extras
+    else:
+        linhas_em_branco_principal = linhas_em_branco_extras
+
+    if veiculo_titulo and veiculo_titulo not in (DEFAULT_ONIBUS_NOME, "ONIBUS"):
+        titulo_principal = f"VIAGEM DE {destino} {data_viagem} {veiculo_titulo} - {dia_semana}"
+    else:
+        titulo_principal = f"VIAGEM DE {destino} {data_viagem} {dia_semana}"
+
     if len(doc.paragraphs) > 0:
         _configurar_paragrafo_titulo(
             doc.paragraphs[0],
-            f"VIAGEM DE {destino} {data_viagem} {dia_semana}",
+            titulo_principal,
         )
 
     if len(doc.paragraphs) > 1:
@@ -341,9 +365,11 @@ def gerar_documento_word(
         tbl,
         template_tr,
         passageiros=passageiros,
-        linhas_em_branco=linhas_em_branco_extras,
+        linhas_em_branco=linhas_em_branco_principal,
         tamanho_fonte=tamanho_fonte_tabela,
     )
+    if not passageiros:
+        _configurar_alinhamento_e_largura_tabela(tbl, fixar_larguras_grid=True)
 
     # 3. Acrescenta folhas adicionais (Van, Carro Pequeno, etc.) com o mesmo design
     for extra in (viagens_extras or []):
