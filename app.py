@@ -9,7 +9,11 @@ CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 if CURRENT_DIR not in sys.path:
     sys.path.insert(0, CURRENT_DIR)
 
-from core.viagem_parser import extrair_dados_pdf
+from core.viagem_parser import (
+    calcular_dia_e_nome_arquivo,
+    extrair_dados_documento,
+    reaplicar_dados_viagem,
+)
 from core.word_generator import (
     gerar_documento_word,
     DEFAULT_CARRO_NOME,
@@ -32,16 +36,18 @@ def get_resource_path(relative_path: str) -> str:
     return os.path.join(base_path, relative_path)
 
 def processar_arquivo(
-    pdf_path: str,
+    file_path: str,
     output_dir: Optional[str] = None,
     template_path: Optional[str] = None,
     viagens_extras: Optional[List[Dict[str, Any]]] = None,
+    dados_override: Optional[Dict[str, Any]] = None,
 ) -> str:
     """
-    Função principal de processamento de um PDF para gerar o Word.
+    Função principal de processamento de um documento (PDF, Word, Excel, CSV ou XPS)
+    para gerar a lista de viagem em Word (.docx).
     """
-    if not os.path.isfile(pdf_path):
-        raise FileNotFoundError(f"Arquivo PDF não encontrado: {pdf_path}")
+    if not os.path.isfile(file_path):
+        raise FileNotFoundError(f"Arquivo não encontrado: {file_path}")
 
     if not template_path:
         template_path = get_resource_path("modelo_base.docx")
@@ -54,12 +60,12 @@ def processar_arquivo(
         else:
             raise FileNotFoundError(f"Arquivo modelo base não encontrado: {template_path}")
 
-    # Extrai os dados do PDF
-    dados = extrair_dados_pdf(pdf_path)
+    # Extrai os dados do documento (ou usa os dados já ajustados na interface)
+    dados = dados_override if dados_override is not None else extrair_dados_documento(file_path)
 
     # Determina o diretório de saída
     if not output_dir:
-        output_dir = os.path.dirname(os.path.abspath(pdf_path))
+        output_dir = os.path.dirname(os.path.abspath(file_path))
 
     output_filename = dados["filename_sugerido"]
     output_path = os.path.join(output_dir, output_filename)
@@ -93,8 +99,8 @@ def iniciar_gui():
 
     root = tk.Tk()
     root.title(f"Gerador de Listas de Viagens - Word (v{VERSION})")
-    root.geometry("700x750")
-    root.minsize(620, 690)
+    root.geometry("720x810")
+    root.minsize(640, 740)
 
     # Cores e Estilo
     bg_color = "#f4f6f9"
@@ -130,7 +136,7 @@ def iniciar_gui():
     # Variáveis da interface
     pdf_path_var = tk.StringVar(value="")
     output_dir_var = tk.StringVar(value="")
-    status_var = tk.StringVar(value="Selecione um arquivo PDF de mapa de viagem para começar.")
+    status_var = tk.StringVar(value="Selecione um documento (PDF, Word, Excel ou XPS) para começar.")
     extracted_data = {}
     last_generated_file = {"path": ""}
 
@@ -150,7 +156,7 @@ def iniciar_gui():
 
     lbl_sub = ttk.Label(
         header_text_frame,
-        text=f"Converte automaticamente o PDF Mapa de Viagem para o modelo oficial em Word (.docx) • v{VERSION}",
+        text=f"Converte listas em PDF, Word, Excel ou XPS para o modelo oficial em Word (.docx) • v{VERSION}",
         style="Subtitle.TLabel"
     )
     lbl_sub.pack(anchor="w")
@@ -300,8 +306,16 @@ def iniciar_gui():
     )
     btn_update_app.pack(side="right", anchor="ne", padx=(10, 0), pady=4)
 
-    # Card 1: Seleção de Arquivo PDF
-    card_pdf = tk.LabelFrame(main_frame, text=" 1. Arquivo PDF de Origem ", bg=card_bg, fg=primary_color, font=("Segoe UI", 10, "bold"), padx=15, pady=12)
+    # Card 1: Seleção de Documento de Origem
+    card_pdf = tk.LabelFrame(
+        main_frame,
+        text=" 1. Documento de Origem (PDF, Word, Excel ou XPS) ",
+        bg=card_bg,
+        fg=primary_color,
+        font=("Segoe UI", 10, "bold"),
+        padx=15,
+        pady=12,
+    )
     card_pdf.pack(fill="x", pady=(0, 10))
 
     pdf_entry_frame = tk.Frame(card_pdf, bg=card_bg)
@@ -312,17 +326,24 @@ def iniciar_gui():
 
     def selecionar_pdf():
         caminho = filedialog.askopenfilename(
-            title="Selecionar Mapa de Viagem PDF",
-            filetypes=[("Arquivos PDF", "*.pdf"), ("Todos os Arquivos", "*.*")]
+            title="Selecionar Documento de Viagem ou Planilha",
+            filetypes=[
+                ("Documentos Suportados", "*.pdf *.docx *.xlsx *.csv *.xps"),
+                ("Arquivos PDF", "*.pdf"),
+                ("Documentos Word", "*.docx"),
+                ("Planilhas Excel / CSV", "*.xlsx *.csv"),
+                ("Documentos XPS", "*.xps"),
+                ("Todos os Arquivos", "*.*"),
+            ]
         )
         if caminho:
             pdf_path_var.set(caminho)
-            # Define o diretório de saída padrão como a pasta do próprio PDF
+            # Define o diretório de saída padrão como a pasta do próprio arquivo
             if not output_dir_var.get():
                 output_dir_var.set(os.path.dirname(caminho))
             carregar_preview(caminho)
 
-    btn_browse_pdf = ttk.Button(pdf_entry_frame, text="Selecionar PDF...", command=selecionar_pdf, style="Secondary.TButton")
+    btn_browse_pdf = ttk.Button(pdf_entry_frame, text="Selecionar Arquivo...", command=selecionar_pdf, style="Secondary.TButton")
     btn_browse_pdf.pack(side="right")
 
     # Card 2: Pasta de Saída
@@ -343,37 +364,69 @@ def iniciar_gui():
     btn_browse_out = ttk.Button(out_entry_frame, text="Alterar Pasta...", command=selecionar_pasta, style="Secondary.TButton")
     btn_browse_out.pack(side="right")
 
-    # Card 3: Informações Detectadas da Viagem (Preview)
+    # Card 3: Informações Detectadas da Viagem (Preview editável)
     card_preview = tk.LabelFrame(main_frame, text=" 3. Dados Detectados da Viagem ", bg=card_bg, fg=primary_color, font=("Segoe UI", 10, "bold"), padx=15, pady=10)
     card_preview.pack(fill="both", expand=True, pady=(0, 10))
 
     info_grid = tk.Frame(card_preview, bg=card_bg)
     info_grid.pack(fill="both", expand=True)
+    info_grid.columnconfigure(1, weight=1)
+
+    destino_var = tk.StringVar(value="")
+    data_var = tk.StringVar(value="")
+    hora_var = tk.StringVar(value="")
 
     lbl_dest_t = ttk.Label(info_grid, text="Destino:", style="CardBody.TLabel")
     lbl_dest_t.grid(row=0, column=0, sticky="w", pady=3)
-    lbl_dest_v = ttk.Label(info_grid, text="-", style="InfoVal.TLabel")
-    lbl_dest_v.grid(row=0, column=1, sticky="w", padx=10, pady=3)
+    entry_dest = tk.Entry(info_grid, textvariable=destino_var, font=("Segoe UI", 10, "bold"), fg="#0369a1", bg="#f8fafc", state="disabled")
+    entry_dest.grid(row=0, column=1, sticky="ew", padx=(10, 0), pady=3, ipady=2)
 
     lbl_data_t = ttk.Label(info_grid, text="Data da Viagem:", style="CardBody.TLabel")
     lbl_data_t.grid(row=1, column=0, sticky="w", pady=3)
-    lbl_data_v = ttk.Label(info_grid, text="-", style="InfoVal.TLabel")
-    lbl_data_v.grid(row=1, column=1, sticky="w", padx=10, pady=3)
+    data_frame = tk.Frame(info_grid, bg=card_bg)
+    data_frame.grid(row=1, column=1, sticky="ew", padx=(10, 0), pady=3)
+    entry_data = tk.Entry(data_frame, textvariable=data_var, width=14, font=("Segoe UI", 10, "bold"), fg="#0369a1", bg="#f8fafc", state="disabled")
+    entry_data.pack(side="left", ipady=2)
+    lbl_dia_v = ttk.Label(data_frame, text="", style="InfoVal.TLabel")
+    lbl_dia_v.pack(side="left", padx=(8, 0))
 
     lbl_saida_t = ttk.Label(info_grid, text="Horário de Saída:", style="CardBody.TLabel")
     lbl_saida_t.grid(row=2, column=0, sticky="w", pady=3)
-    lbl_saida_v = ttk.Label(info_grid, text="-", style="InfoVal.TLabel")
-    lbl_saida_v.grid(row=2, column=1, sticky="w", padx=10, pady=3)
+    hora_frame = tk.Frame(info_grid, bg=card_bg)
+    hora_frame.grid(row=2, column=1, sticky="ew", padx=(10, 0), pady=3)
+    entry_hora = tk.Entry(hora_frame, textvariable=hora_var, width=10, font=("Segoe UI", 10, "bold"), fg="#0369a1", bg="#f8fafc", state="disabled")
+    entry_hora.pack(side="left", ipady=2)
+    ttk.Label(hora_frame, text="HRS", style="CardBody.TLabel").pack(side="left", padx=(6, 0))
 
     lbl_total_t = ttk.Label(info_grid, text="Total de Passageiros:", style="CardBody.TLabel")
     lbl_total_t.grid(row=3, column=0, sticky="w", pady=3)
     lbl_total_v = ttk.Label(info_grid, text="-", style="InfoVal.TLabel")
     lbl_total_v.grid(row=3, column=1, sticky="w", padx=10, pady=3)
 
+    lbl_cols_t = ttk.Label(info_grid, text="Colunas Mapeadas:", style="CardBody.TLabel")
+    lbl_cols_t.grid(row=4, column=0, sticky="w", pady=3)
+    cols_frame = tk.Frame(info_grid, bg=card_bg)
+    cols_frame.grid(row=4, column=1, sticky="ew", padx=(10, 0), pady=3)
+    cols_frame.columnconfigure(0, weight=1)
+    lbl_cols_v = ttk.Label(cols_frame, text="-", style="CardBody.TLabel", wraplength=350)
+    lbl_cols_v.grid(row=0, column=0, sticky="w")
+    btn_mapear_cols = ttk.Button(cols_frame, text="Mapear Colunas...", style="Secondary.TButton", state="disabled")
+    btn_mapear_cols.grid(row=0, column=1, sticky="e", padx=(8, 0))
+
     lbl_nome_arq_t = ttk.Label(info_grid, text="Nome do Arquivo Word:", style="CardBody.TLabel")
-    lbl_nome_arq_t.grid(row=4, column=0, sticky="w", pady=3)
+    lbl_nome_arq_t.grid(row=5, column=0, sticky="w", pady=3)
     lbl_nome_arq_v = ttk.Label(info_grid, text="-", style="InfoVal.TLabel")
-    lbl_nome_arq_v.grid(row=4, column=1, sticky="w", padx=10, pady=3)
+    lbl_nome_arq_v.grid(row=5, column=1, sticky="w", padx=10, pady=3)
+
+    def atualizar_resumo_nome_arquivo(*_args):
+        if not extracted_data:
+            return
+        dia_sem, nome_arq = calcular_dia_e_nome_arquivo(destino_var.get(), data_var.get())
+        lbl_dia_v.config(text=f"({dia_sem})")
+        lbl_nome_arq_v.config(text=nome_arq)
+
+    destino_var.trace_add("write", atualizar_resumo_nome_arquivo)
+    data_var.trace_add("write", atualizar_resumo_nome_arquivo)
 
     # Card 4: Viagem Adicional (Van ou Carro Pequeno)
     card_extra = tk.LabelFrame(
@@ -466,22 +519,162 @@ def iniciar_gui():
     )
     lbl_extra_hint.pack(fill="x", pady=(4, 0))
 
-    def carregar_preview(caminho_pdf):
+    def _formatar_resumo_colunas(dados: Dict[str, Any]) -> str:
+        if dados.get("formato_origem") == "mapa_viagem_pdf":
+            return "Layout oficial Mapa de Viagem (PageSaúde)"
+        cols = dados.get("colunas_origem", [])
+        mapa = dados.get("mapeamento_colunas", {})
+        nomes_campos = [
+            ("nome", "Nome"),
+            ("contato", "Contato"),
+            ("local", "Local"),
+            ("hora", "Hora"),
+            ("estabelecimento", "Clínica"),
+            ("procedimento", "Proc."),
+        ]
+        partes = []
+        for chave, rotulo in nomes_campos:
+            idx = mapa.get(chave)
+            if idx is not None and 0 <= idx < len(cols):
+                col_txt = cols[idx] or f"Coluna {idx + 1}"
+                partes.append(f"{rotulo}: {col_txt}")
+        return " | ".join(partes) if partes else "Nenhuma coluna mapeada"
+
+    def abrir_mapeamento_colunas():
+        if extracted_data.get("formato_origem") != "tabela_generica":
+            return
+        cols = extracted_data.get("colunas_origem", [])
+        if not cols:
+            return
+
+        modal = tk.Toplevel(root)
+        modal.title("Mapear Colunas da Planilha")
+        modal.geometry("500x410")
+        modal.resizable(False, False)
+        modal.configure(bg=bg_color)
+        modal.transient(root)
+        modal.grab_set()
+
+        frame_m = tk.Frame(modal, bg=bg_color, padx=18, pady=16)
+        frame_m.pack(fill="both", expand=True)
+        frame_m.columnconfigure(1, weight=1)
+
+        ttk.Label(
+            frame_m,
+            text="Escolha qual coluna do arquivo corresponde a cada campo da viagem:",
+            style="CardBody.TLabel",
+            wraplength=460,
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 12))
+
+        opcoes = ["(Não usar)"] + [
+            f"{i + 1}. {c if c else f'Coluna {i + 1}'}" for i, c in enumerate(cols)
+        ]
+        campos_ui = [
+            ("nome", "Paciente / Nome *"),
+            ("contato", "Telefone / Contato"),
+            ("local", "Localidade / Local"),
+            ("hora", "Horário (HRS)"),
+            ("estabelecimento", "Clínica / Estabelecimento"),
+            ("procedimento", "Procedimento"),
+            ("tipo", "Tipo (Paciente/Acomp.)"),
+        ]
+        mapa_atual = extracted_data.get("mapeamento_colunas", {})
+        combos: Dict[str, tk.StringVar] = {}
+
+        for r_i, (chave, label_txt) in enumerate(campos_ui, start=1):
+            ttk.Label(frame_m, text=label_txt, style="CardBody.TLabel").grid(
+                row=r_i, column=0, sticky="w", pady=4, padx=(0, 10)
+            )
+            var_c = tk.StringVar()
+            idx_atual = mapa_atual.get(chave)
+            if idx_atual is not None and 0 <= idx_atual < len(cols):
+                var_c.set(opcoes[idx_atual + 1])
+            else:
+                var_c.set(opcoes[0])
+            cb = ttk.Combobox(frame_m, textvariable=var_c, values=opcoes, state="readonly")
+            cb.grid(row=r_i, column=1, sticky="ew", pady=4)
+            combos[chave] = var_c
+
+        clinica_padrao_var = tk.StringVar(value=extracted_data.get("clinica_padrao", ""))
+        r_clin = len(campos_ui) + 1
+        ttk.Label(frame_m, text="Clínica padrão (se vazia):", style="CardBody.TLabel").grid(
+            row=r_clin, column=0, sticky="w", pady=(8, 4), padx=(0, 10)
+        )
+        tk.Entry(frame_m, textvariable=clinica_padrao_var, font=("Segoe UI", 10), bg="#f8fafc").grid(
+            row=r_clin, column=1, sticky="ew", pady=(8, 4), ipady=2
+        )
+
+        btn_box_m = tk.Frame(frame_m, bg=bg_color)
+        btn_box_m.grid(row=r_clin + 1, column=0, columnspan=2, sticky="ew", pady=(14, 0))
+
+        def aplicar_mapeamento():
+            novo_mapa: Dict[str, int] = {}
+            for chave, var_c in combos.items():
+                sel = var_c.get()
+                if sel != opcoes[0] and sel in opcoes:
+                    novo_mapa[chave] = opcoes.index(sel) - 1
+            if "nome" not in novo_mapa:
+                messagebox.showwarning("Atenção", "Selecione a coluna correspondente a 'Paciente / Nome'.", parent=modal)
+                return
+
+            extracted_data["clinica_padrao"] = clinica_padrao_var.get().strip()
+            atualizado = reaplicar_dados_viagem(
+                extracted_data,
+                destino=destino_var.get(),
+                data_viagem=data_var.get(),
+                hora_saida=hora_var.get(),
+                novo_mapeamento=novo_mapa,
+            )
+            extracted_data.clear()
+            extracted_data.update(atualizado)
+            lbl_total_v.config(text=f"{extracted_data['total_passageiros']} passageiros")
+            lbl_cols_v.config(text=_formatar_resumo_colunas(extracted_data))
+            btn_gerar.config(state="normal")
+            status_var.set("Colunas atualizadas! Clique em 'Gerar Documento Word'.")
+            modal.destroy()
+
+        ttk.Button(btn_box_m, text="Aplicar Mapeamento", command=aplicar_mapeamento, style="Action.TButton").pack(side="left")
+        ttk.Button(btn_box_m, text="Cancelar", command=modal.destroy, style="Secondary.TButton").pack(side="right")
+
+    btn_mapear_cols.config(command=abrir_mapeamento_colunas)
+
+    def carregar_preview(caminho_arquivo):
         try:
-            dados = extrair_dados_pdf(caminho_pdf)
+            dados = extrair_dados_documento(caminho_arquivo, permitir_mapeamento_incompleto=True)
             extracted_data.clear()
             extracted_data.update(dados)
 
-            lbl_dest_v.config(text=dados["destino"])
-            lbl_data_v.config(text=f"{dados['data_viagem']} ({dados['dia_semana']})")
-            lbl_saida_v.config(text=f"{dados['hora_saida']} HRS")
+            entry_dest.config(state="normal")
+            entry_data.config(state="normal")
+            entry_hora.config(state="normal")
+
+            destino_var.set(dados["destino"])
+            data_var.set(dados["data_viagem"])
+            hora_var.set(dados["hora_saida"])
+            lbl_dia_v.config(text=f"({dados['dia_semana']})")
             lbl_total_v.config(text=f"{dados['total_passageiros']} passageiros")
+            lbl_cols_v.config(text=_formatar_resumo_colunas(dados))
             lbl_nome_arq_v.config(text=dados["filename_sugerido"])
 
-            btn_gerar.config(state="normal")
-            status_var.set("Arquivo analisado com sucesso! Clique em 'Gerar Documento Word'.")
+            if dados.get("formato_origem") == "tabela_generica":
+                btn_mapear_cols.config(state="normal")
+            else:
+                btn_mapear_cols.config(state="disabled")
+
+            if dados.get("formato_origem") == "tabela_generica" and "nome" not in dados.get("mapeamento_colunas", {}):
+                btn_gerar.config(state="disabled")
+                status_var.set("Selecione a coluna de Nome/Paciente para continuar.")
+                messagebox.showinfo(
+                    "Mapear Colunas",
+                    "O documento foi lido, mas não identificamos automaticamente a coluna de Nome/Paciente.\n"
+                    "Selecione as colunas correspondentes na próxima janela.",
+                )
+                abrir_mapeamento_colunas()
+            else:
+                btn_gerar.config(state="normal")
+                status_var.set("Arquivo analisado com sucesso! Confira os dados e clique em 'Gerar Documento Word'.")
         except Exception as e:
-            messagebox.showerror("Erro ao ler PDF", f"Não foi possível ler as informações do PDF:\n{e}")
+            messagebox.showerror("Erro ao ler arquivo", f"Não foi possível ler as informações do documento:\n{e}")
             status_var.set("Erro ao analisar o arquivo selecionado.")
 
     # Ações de Abertura do Arquivo
@@ -623,13 +816,17 @@ def iniciar_gui():
         return extras
 
     def acao_gerar():
-        caminho_pdf = pdf_path_var.get()
+        caminho_arquivo = pdf_path_var.get()
         pasta_saida = output_dir_var.get()
-        if not caminho_pdf:
-            messagebox.showwarning("Atenção", "Por favor, selecione primeiro um arquivo PDF.")
+        if not caminho_arquivo:
+            messagebox.showwarning("Atenção", "Por favor, selecione primeiro um documento de origem.")
             return
         if not pasta_saida:
             messagebox.showwarning("Atenção", "Por favor, selecione a pasta de destino.")
+            return
+        if extracted_data.get("formato_origem") == "tabela_generica" and "nome" not in extracted_data.get("mapeamento_colunas", {}):
+            messagebox.showwarning("Atenção", "Mapeie a coluna de 'Paciente / Nome' antes de gerar o Word.")
+            abrir_mapeamento_colunas()
             return
 
         try:
@@ -643,10 +840,20 @@ def iniciar_gui():
             status_var.set("Gerando documento Word...")
             root.update_idletasks()
 
+            dados_finais = reaplicar_dados_viagem(
+                extracted_data,
+                destino=destino_var.get(),
+                data_viagem=data_var.get(),
+                hora_saida=hora_var.get(),
+            )
+            extracted_data.clear()
+            extracted_data.update(dados_finais)
+
             output_file = processar_arquivo(
-                caminho_pdf,
+                caminho_arquivo,
                 output_dir=pasta_saida,
                 viagens_extras=viagens_extras,
+                dados_override=dados_finais,
             )
             last_generated_file["path"] = output_file
 
@@ -701,7 +908,7 @@ def main():
 
         # Modo linha de comando (CLI)
         parser = argparse.ArgumentParser(description="Gerador de Listas de Viagens - Word (.docx)")
-        parser.add_argument("pdf", help="Caminho para o arquivo PDF Mapa de Viagem")
+        parser.add_argument("arquivo", help="Caminho para o arquivo de origem (PDF, Word .docx, Excel .xlsx/.csv ou XPS)")
         parser.add_argument("output_dir", nargs="?", default=None, help="Pasta de destino (opcional)")
         parser.add_argument("--carro", action="store_true", help="Acrescentar folha de Carro Pequeno (6 lugares)")
         parser.add_argument("--van", action="store_true", help="Acrescentar folha de Van (15 lugares)")
@@ -726,9 +933,9 @@ def main():
             print(f"Erro nos parâmetros: {e}", file=sys.stderr)
             sys.exit(1)
 
-        print(f"Processando arquivo: {args.pdf}")
+        print(f"Processando arquivo: {args.arquivo}")
         try:
-            out_file = processar_arquivo(args.pdf, output_dir=args.output_dir, viagens_extras=viagens_extras)
+            out_file = processar_arquivo(args.arquivo, output_dir=args.output_dir, viagens_extras=viagens_extras)
             print(f"Sucesso! Arquivo gerado em: {out_file}")
         except Exception as e:
             print(f"Erro: {e}", file=sys.stderr)

@@ -1,7 +1,15 @@
-import re
 import datetime
-from typing import Dict, List, Any
+import os
+import re
+from typing import Any, Dict, List, Optional, Tuple
 import pypdf
+
+from core.table_extractor import (
+    _detectar_cabecalho_e_mapeamento,
+    extrair_metadados_texto,
+    extrair_tabela_bruta_documento,
+    montar_passageiros_de_tabela,
+)
 
 DIAS_SEMANA = {
     0: "SEGUNDA-FEIRA",
@@ -10,17 +18,36 @@ DIAS_SEMANA = {
     3: "QUINTA-FEIRA",
     4: "SEXTA-FEIRA",
     5: "SÁBADO",
-    6: "DOMINGO"
+    6: "DOMINGO",
 }
 
-def extrair_dados_pdf(pdf_path: str) -> Dict[str, Any]:
-    """
-    Lê o PDF 'mapa-viagem' e extrai todas as informações da viagem e lista de passageiros.
-    """
-    reader = pypdf.PdfReader(pdf_path)
-    full_text = "\n".join([page.extract_text() or "" for page in reader.pages])
 
-    # 1. Informações de Motorista e Rota
+def calcular_dia_e_nome_arquivo(destino: str, data_viagem: str) -> Tuple[str, str]:
+    """Calcula `(dia_semana, filename_sugerido)` a partir de `destino` e `data_viagem`."""
+    dest_limpo = " ".join((destino or "MONTES CLAROS").split()).upper() or "MONTES CLAROS"
+    data_limpa = (data_viagem or "").strip()
+    try:
+        dt_obj = datetime.datetime.strptime(data_limpa, "%d/%m/%Y")
+        dia_semana = DIAS_SEMANA.get(dt_obj.weekday(), "SEGUNDA-FEIRA")
+        data_arquivo = dt_obj.strftime("%d-%m-%Y")
+    except Exception:
+        dia_semana = "SEXTA-FEIRA"
+        data_arquivo = data_limpa.replace("/", "-") or datetime.date.today().strftime("%d-%m-%Y")
+    filename_sugerido = f"VIAGEM {dest_limpo} {data_arquivo}.docx"
+    return dia_semana, filename_sugerido
+
+
+def _eh_pdf_mapa_viagem(full_text: str) -> bool:
+    """Identifica o layout oficial do PDF 'mapa-viagem' (PageSaúde)."""
+    if re.search(r"INFORMAÇÕES DE PASSAGEIROS (?:IDA|VOLTA)\s*-\s*TOTAL:", full_text):
+        return True
+    if "Assento" in full_text and "Estabelecimento" in full_text and "Observação:" in full_text:
+        return True
+    return False
+
+
+def _extrair_mapa_viagem_de_texto(full_text: str) -> Dict[str, Any]:
+    """Extrai os dados estruturados do layout oficial 'mapa-viagem'."""
     motorista = ""
     motorista_match = re.search(r"Motorista\s+(.*?)\s+(\(\d{2}\)\s*[\d-]+|-)", full_text)
     if motorista_match:
@@ -31,28 +58,23 @@ def extrair_dados_pdf(pdf_path: str) -> Dict[str, Any]:
     hora_saida = "05:00"
     destino = "MONTES CLAROS"
 
-    # Rota e Data/Hora
     route_match = re.search(r"Rota\s+Data e Hora ida\s+Data e Hora Volta\s+Veículo\s*\n(.*?)\n", full_text)
     if route_match:
         route_line = route_match.group(1).strip()
-        # Data e Hora de Ida
         dt_match = re.search(r"(\d{2}/\d{2}/\d{4})\s*-\s*(\d{2}:\d{2})", route_line)
         if dt_match:
             data_viagem = dt_match.group(1)
             hora_saida = dt_match.group(2)
-        
-        # Destino
+
         if "/" in route_line:
             parts = route_line.split("/")[1].split("-")[0].strip()
             if parts:
                 destino = parts.upper()
-        
-        # Veículo
+
         veic_match = re.search(r"([A-Z0-9]{7})$", route_line)
         if veic_match:
             veiculo = veic_match.group(1)
 
-    # Se a data não foi encontrada na linha de rota, busca no texto
     if not data_viagem:
         dt_any = re.search(r"(\d{2}/\d{2}/\d{4})", full_text)
         if dt_any:
@@ -60,19 +82,8 @@ def extrair_dados_pdf(pdf_path: str) -> Dict[str, Any]:
         else:
             data_viagem = datetime.date.today().strftime("%d/%m/%Y")
 
-    # Calcula o dia da semana correspondente
-    try:
-        dt_obj = datetime.datetime.strptime(data_viagem, "%d/%m/%Y")
-        dia_semana = DIAS_SEMANA.get(dt_obj.weekday(), "SEGUNDA-FEIRA")
-        data_arquivo = dt_obj.strftime("%d-%m-%Y")
-    except Exception:
-        dia_semana = "SEXTA-FEIRA"
-        data_arquivo = data_viagem.replace("/", "-")
+    dia_semana, filename_sugerido = calcular_dia_e_nome_arquivo(destino, data_viagem)
 
-    # Nome de arquivo sugerido seguindo o modelo: VIAGEM MONTES CLAROS DD-MM-YYYY.docx
-    filename_sugerido = f"VIAGEM {destino} {data_arquivo}.docx"
-
-    # 2. Limpeza do texto para parsing de passageiros
     clean_text = re.sub(r"Data de emissão:.*?\nhttps://pagesaude\.com\.br", "", full_text, flags=re.DOTALL)
     clean_text = re.sub(r"Assento Tipo Nome Documento Estabelecimento Hora\s*Atendimento", "", clean_text)
 
@@ -82,7 +93,7 @@ def extrair_dados_pdf(pdf_path: str) -> Dict[str, Any]:
         pattern = r"(?m)^(\d+)\s+(Paciente|Acompanhante)\s+(.*?)\s*Observação:\s*(.*?)(?=(?:^\d+\s+(?:Paciente|Acompanhante))|\Z)"
         matches = re.findall(pattern, block_text, re.DOTALL)
         passengers = []
-        for seat, tipo, body, obs in matches:
+        for seat, tipo, body, _obs in matches:
             body = " ".join(body.split())
             doc_match = re.search(r"(XXX\.\d{3}\.\d{3}-XX|-)", body)
             if doc_match:
@@ -99,7 +110,7 @@ def extrair_dados_pdf(pdf_path: str) -> Dict[str, Any]:
                 nome = body
                 estabel = ""
                 hora = ""
-            
+
             if hora == "-":
                 hora = ""
             if estabel == "-":
@@ -115,14 +126,13 @@ def extrair_dados_pdf(pdf_path: str) -> Dict[str, Any]:
                 "nome": nome.strip(),
                 "estabelecimento": estabel.strip(),
                 "hora": hora.strip(),
-                "is_volta_only": False
+                "is_volta_only": False,
             })
         return passengers
 
     ida_passengers = parse_passenger_block(parts[3]) if len(parts) > 3 else []
     volta_passengers = parse_passenger_block(parts[6]) if len(parts) > 6 else []
 
-    # Identifica passageiros que estão exclusivamente na volta
     ida_nomes = {p["nome"].strip().upper() for p in ida_passengers if p["nome"].strip()}
     volta_only = []
     nomes_genericos_acomp = {"ACOMP", "ACOMP.", "ACOMPANHANTE", "-"}
@@ -143,5 +153,124 @@ def extrair_dados_pdf(pdf_path: str) -> Dict[str, Any]:
         "veiculo": veiculo,
         "total_passageiros": len(all_passengers),
         "passageiros": all_passengers,
-        "filename_sugerido": filename_sugerido
+        "filename_sugerido": filename_sugerido,
+        "formato_origem": "mapa_viagem_pdf",
+        "colunas_origem": [],
+        "mapeamento_colunas": {},
+        "linhas_dados": [],
+        "clinica_padrao": "",
     }
+
+
+def extrair_dados_documento(
+    file_path: str,
+    mapeamento_colunas: Optional[Dict[str, int]] = None,
+    permitir_mapeamento_incompleto: bool = False,
+) -> Dict[str, Any]:
+    """
+    Extrai os dados da viagem e lista de passageiros a partir de PDF (mapa-viagem ou planilha),
+    Word (.docx), Excel (.xlsx/.csv) ou XPS (.xps).
+    """
+    if not os.path.isfile(file_path):
+        raise FileNotFoundError(f"Arquivo não encontrado: {file_path}")
+
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext == ".pdf":
+        reader = pypdf.PdfReader(file_path)
+        full_text = "\n".join([page.extract_text() or "" for page in reader.pages])
+        if _eh_pdf_mapa_viagem(full_text):
+            return _extrair_mapa_viagem_de_texto(full_text)
+
+    linhas_topo, tabela_rows = extrair_tabela_bruta_documento(file_path)
+    if not tabela_rows:
+        raise ValueError("Nenhuma tabela ou planilha de passageiros foi encontrada no arquivo selecionado.")
+
+    meta = extrair_metadados_texto(linhas_topo, file_path)
+    h_idx, mapa_auto = _detectar_cabecalho_e_mapeamento(tabela_rows)
+
+    if h_idx is not None:
+        colunas_origem = tabela_rows[h_idx]
+        linhas_dados = tabela_rows[h_idx + 1:]
+    else:
+        colunas_origem = tabela_rows[0]
+        linhas_dados = tabela_rows[1:] if len(tabela_rows) > 1 else []
+
+    mapa_final = dict(mapeamento_colunas) if mapeamento_colunas is not None else dict(mapa_auto)
+
+    if "nome" in mapa_final:
+        passageiros = montar_passageiros_de_tabela(
+            colunas_origem=colunas_origem,
+            linhas_dados=linhas_dados,
+            mapeamento=mapa_final,
+            clinica_padrao=meta["clinica_padrao"],
+        )
+    elif permitir_mapeamento_incompleto:
+        passageiros = []
+    else:
+        raise ValueError(
+            "Não foi possível identificar automaticamente a coluna de Nome/Paciente no documento. "
+            f"Colunas encontradas: {', '.join(c for c in colunas_origem if c) or '(nenhuma)'}"
+        )
+
+    destino = meta["destino"]
+    data_viagem = meta["data_viagem"]
+    dia_semana, filename_sugerido = calcular_dia_e_nome_arquivo(destino, data_viagem)
+
+    return {
+        "destino": destino,
+        "data_viagem": data_viagem,
+        "dia_semana": dia_semana,
+        "hora_saida": meta["hora_saida"],
+        "motorista": "",
+        "veiculo": "",
+        "total_passageiros": len(passageiros),
+        "passageiros": passageiros,
+        "filename_sugerido": filename_sugerido,
+        "formato_origem": "tabela_generica",
+        "colunas_origem": colunas_origem,
+        "mapeamento_colunas": mapa_final,
+        "linhas_dados": linhas_dados,
+        "clinica_padrao": meta["clinica_padrao"],
+    }
+
+
+def reaplicar_dados_viagem(
+    dados: Dict[str, Any],
+    destino: Optional[str] = None,
+    data_viagem: Optional[str] = None,
+    hora_saida: Optional[str] = None,
+    novo_mapeamento: Optional[Dict[str, int]] = None,
+) -> Dict[str, Any]:
+    """Atualiza metadados editados na interface ou um novo mapeamento de colunas."""
+    atualizado = dict(dados)
+
+    if destino is not None:
+        atualizado["destino"] = " ".join(destino.split()).upper() or "MONTES CLAROS"
+    if data_viagem is not None:
+        atualizado["data_viagem"] = data_viagem.strip()
+    if hora_saida is not None:
+        atualizado["hora_saida"] = hora_saida.strip() or "05:00"
+
+    dia_semana, filename_sugerido = calcular_dia_e_nome_arquivo(
+        atualizado["destino"], atualizado["data_viagem"]
+    )
+    atualizado["dia_semana"] = dia_semana
+    atualizado["filename_sugerido"] = filename_sugerido
+
+    if novo_mapeamento is not None and atualizado.get("formato_origem") == "tabela_generica":
+        passageiros = montar_passageiros_de_tabela(
+            colunas_origem=atualizado.get("colunas_origem", []),
+            linhas_dados=atualizado.get("linhas_dados", []),
+            mapeamento=novo_mapeamento,
+            clinica_padrao=atualizado.get("clinica_padrao", ""),
+        )
+        atualizado["mapeamento_colunas"] = dict(novo_mapeamento)
+        atualizado["passageiros"] = passageiros
+        atualizado["total_passageiros"] = len(passageiros)
+
+    return atualizado
+
+
+def extrair_dados_pdf(pdf_path: str) -> Dict[str, Any]:
+    """Compatibilidade retroativa: aceita PDF mapa-viagem ou qualquer documento suportado."""
+    return extrair_dados_documento(pdf_path)

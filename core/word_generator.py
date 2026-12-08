@@ -3,10 +3,11 @@ import re
 import copy
 from typing import Dict, Any, List, Optional
 import docx
+from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Pt
+from docx.shared import Pt, Twips
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
@@ -186,11 +187,13 @@ def _preencher_linhas_tabela(
             pac_text = nome
         _set_cell(row.cells[2], pac_text, tamanho_fonte, align=WD_ALIGN_PARAGRAPH.LEFT)
 
-        # Coluna 3: CONTATO (Em branco ou 'VOLTA' se passageiro somente de volta)
+        # Coluna 3: CONTATO ('VOLTA' se passageiro somente de volta, ou telefone/contato da planilha)
+        contato = str(p_data.get("contato", "")).strip()
         if p_data.get("is_volta_only", False):
-            _set_cell(row.cells[3], "VOLTA", tamanho_fonte, align=WD_ALIGN_PARAGRAPH.CENTER, bold=True)
+            texto_contato = f"VOLTA {contato}".strip() if contato else "VOLTA"
+            _set_cell(row.cells[3], texto_contato, tamanho_fonte, align=WD_ALIGN_PARAGRAPH.CENTER, bold=True)
         else:
-            _set_cell(row.cells[3], "", tamanho_fonte, align=WD_ALIGN_PARAGRAPH.CENTER)
+            _set_cell(row.cells[3], contato, tamanho_fonte, align=WD_ALIGN_PARAGRAPH.CENTER)
 
         # Coluna 4: CLINICA (Estabelecimento)
         clinica = p_data.get("estabelecimento", "").strip()
@@ -198,10 +201,13 @@ def _preencher_linhas_tabela(
             clinica = "SANTA CASA DE MONTES CLAROS"
         _set_cell(row.cells[4], clinica, tamanho_fonte, align=WD_ALIGN_PARAGRAPH.LEFT)
 
-        # Colunas 5, 6, 7: PROCEDIMENTO, C, LOCAL (Em branco)
-        _set_cell(row.cells[5], "", tamanho_fonte, align=WD_ALIGN_PARAGRAPH.CENTER)
-        _set_cell(row.cells[6], "", tamanho_fonte, align=WD_ALIGN_PARAGRAPH.CENTER)
-        _set_cell(row.cells[7], "", tamanho_fonte, align=WD_ALIGN_PARAGRAPH.LEFT)
+        # Colunas 5, 6, 7: PROCEDIMENTO, C, LOCAL
+        procedimento = str(p_data.get("procedimento", "")).strip()
+        col_c = str(p_data.get("c", "")).strip()
+        local = str(p_data.get("local", "")).strip()
+        _set_cell(row.cells[5], procedimento, tamanho_fonte, align=WD_ALIGN_PARAGRAPH.CENTER)
+        _set_cell(row.cells[6], col_c, tamanho_fonte, align=WD_ALIGN_PARAGRAPH.CENTER)
+        _set_cell(row.cells[7], local, tamanho_fonte, align=WD_ALIGN_PARAGRAPH.LEFT)
 
     for _ in range(linhas_em_branco):
         new_tr = copy.deepcopy(template_tr)
@@ -220,6 +226,46 @@ def _inserir_antes_sectpr(doc: docx.Document, elemento) -> None:
         sect_pr.addprevious(elemento)
     else:
         body.append(elemento)
+
+
+def _configurar_alinhamento_e_largura_tabela(
+    tbl: Table,
+    fixar_larguras_grid: bool = False,
+) -> None:
+    """Centraliza a tabela na folha e, quando solicitado, aplica as larguras fixas do tblGrid."""
+    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+
+    if not fixar_larguras_grid:
+        return
+
+    grid_widths: List[int] = []
+    tbl_grid = tbl._tbl.tblGrid
+    if tbl_grid is not None:
+        for grid_col in tbl_grid.xpath("./w:gridCol"):
+            val = grid_col.get(qn("w:w"))
+            if val and val.isdigit() and int(val) > 0:
+                grid_widths.append(int(val))
+
+    if not grid_widths:
+        return
+
+    tbl.autofit = False
+
+    tbl_pr = tbl._tbl.tblPr
+    if tbl_pr is not None:
+        tbl_w_list = tbl_pr.xpath("./w:tblW")
+        if tbl_w_list:
+            tbl_w_elm = tbl_w_list[0]
+        else:
+            tbl_w_elm = OxmlElement("w:tblW")
+            tbl_pr.append(tbl_w_elm)
+        tbl_w_elm.set(qn("w:w"), str(sum(grid_widths)))
+        tbl_w_elm.set(qn("w:type"), "dxa")
+
+    for row in tbl.rows:
+        for idx, width_twips in enumerate(grid_widths):
+            if idx < len(row.cells):
+                row.cells[idx].width = Twips(width_twips)
 
 
 def gerar_documento_word(
@@ -262,6 +308,7 @@ def gerar_documento_word(
         raise ValueError("O documento modelo não contém nenhuma tabela.")
 
     tbl = doc.tables[0]
+    _configurar_alinhamento_e_largura_tabela(tbl, fixar_larguras_grid=False)
     template_tr = _preparar_molde_linha(tbl)
     num_id_origem = _extrair_num_id_template(template_tr)
 
@@ -360,6 +407,7 @@ def gerar_documento_word(
             tamanho_fonte=tamanho_fonte_tabela,
             num_id=novo_num_id,
         )
+        _configurar_alinhamento_e_largura_tabela(new_tbl, fixar_larguras_grid=True)
 
     # Garante que o diretório de destino exista
     out_dir = os.path.dirname(output_path)
