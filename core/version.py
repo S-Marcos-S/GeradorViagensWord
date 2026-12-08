@@ -1,6 +1,6 @@
-VERSION = "1.2.7"
+VERSION = "1.2.8"
 COMMIT_SHA = "head"
-BUILD_DATE = "2026-09-28"
+BUILD_DATE = "2026-12-08"
 
 def get_current_version() -> str:
     return VERSION
