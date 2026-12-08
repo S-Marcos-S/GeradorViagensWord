@@ -1,17 +1,234 @@
 import os
 import re
 import copy
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional
 import docx
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 from docx.shared import Pt
+from docx.table import Table
+from docx.text.paragraph import Paragraph
+
+DEFAULT_CARRO_NOME = "CARRO PEQUENO"
+DEFAULT_CARRO_LUGARES = 6
+DEFAULT_VAN_NOME = "VAN"
+DEFAULT_VAN_LUGARES = 15
+
+
+def _configurar_paragrafo_titulo(
+    paragraph: Paragraph,
+    texto: str,
+    remover_tabs: bool = False,
+    quebra_pagina: bool = False,
+) -> None:
+    """Formata um parágrafo de título/subtítulo com o padrão oficial centralizado."""
+    paragraph.text = texto
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    if remover_tabs:
+        for tabs in paragraph._p.xpath(".//w:tabs"):
+            tabs.getparent().remove(tabs)
+
+    if quebra_pagina:
+        paragraph.paragraph_format.page_break_before = True
+
+    for r in paragraph.runs:
+        r.bold = True
+        r.font.size = Pt(16)
+
+
+def _extrair_num_id_template(template_tr) -> Optional[str]:
+    """Obtém o w:numId utilizado na primeira coluna da linha modelo."""
+    num_ids = template_tr.xpath(".//w:tc[1]//w:numPr/w:numId")
+    if not num_ids:
+        return None
+    return num_ids[0].get(qn("w:val"))
+
+
+def _criar_num_id_reiniciado(doc: docx.Document, num_id_origem: Optional[str]) -> Optional[str]:
+    """
+    Cria uma nova definição <w:num> apontando para o mesmo abstractNumId,
+    forçando reinício em 1 para que tabelas extras não continuem a numeração anterior.
+    """
+    if not num_id_origem:
+        return None
+
+    try:
+        numbering_elm = doc.part.numbering_part.numbering_definitions._numbering
+    except Exception:
+        return None
+
+    matches = numbering_elm.xpath(f'.//w:num[@w:numId="{num_id_origem}"]')
+    if not matches:
+        return None
+
+    abstract_elms = matches[0].xpath("./w:abstractNumId")
+    if not abstract_elms:
+        return None
+    abstract_id = abstract_elms[0].get(qn("w:val"))
+
+    existing_ids = []
+    for num_elm in numbering_elm.xpath("./w:num"):
+        val = num_elm.get(qn("w:numId"))
+        if val and val.isdigit():
+            existing_ids.append(int(val))
+    new_id = str(max(existing_ids, default=0) + 1)
+
+    new_num = OxmlElement("w:num")
+    new_num.set(qn("w:numId"), new_id)
+
+    abs_elm = OxmlElement("w:abstractNumId")
+    abs_elm.set(qn("w:val"), abstract_id)
+    new_num.append(abs_elm)
+
+    lvl_override = OxmlElement("w:lvlOverride")
+    lvl_override.set(qn("w:ilvl"), "0")
+    start_override = OxmlElement("w:startOverride")
+    start_override.set(qn("w:val"), "1")
+    lvl_override.append(start_override)
+    new_num.append(lvl_override)
+
+    numbering_elm.append(new_num)
+    return new_id
+
+
+def _preparar_molde_linha(tbl: Table):
+    """Extrai e limpa o XML da linha modelo preservando estilo e numeração nativa."""
+    if len(tbl.rows) > 1:
+        template_tr = copy.deepcopy(tbl.rows[1]._tr)
+    else:
+        template_tr = copy.deepcopy(tbl.rows[0]._tr)
+
+    # Remove altura fixa forçada para que a altura se ajuste naturalmente ao conteúdo
+    trPr = template_tr.xpath(".//w:trPr")
+    if trPr:
+        for h in trPr[0].xpath(".//w:trHeight"):
+            trPr[0].remove(h)
+
+    # Limpa parágrafos extras de cada célula do molde para evitar linhas vazias
+    for tc in template_tr.xpath(".//w:tc"):
+        p_elements = tc.xpath(".//w:p")
+        for p_elem in p_elements[1:]:
+            tc.remove(p_elem)
+        first_p = tc.xpath(".//w:p")[0]
+        for r in first_p.xpath(".//w:r"):
+            first_p.remove(r)
+
+    return template_tr
+
+
+def _set_cell(
+    cell,
+    text: str,
+    tamanho_fonte: int,
+    align=WD_ALIGN_PARAGRAPH.LEFT,
+    bold: bool = False,
+    num_id: Optional[str] = None,
+) -> None:
+    """Configura uma célula da tabela com exatamente 1 parágrafo limpo."""
+    while len(cell.paragraphs) > 1:
+        p_elem = cell.paragraphs[-1]._p
+        cell._tc.remove(p_elem)
+
+    if not cell.paragraphs:
+        cell.add_paragraph()
+
+    p = cell.paragraphs[0]
+    p.alignment = align
+    p.paragraph_format.space_before = Pt(0)
+    p.paragraph_format.space_after = Pt(0)
+    p.paragraph_format.line_spacing = 1.0
+
+    if num_id is not None:
+        for num_id_elm in p._p.xpath(".//w:numPr/w:numId"):
+            num_id_elm.set(qn("w:val"), num_id)
+
+    for r in p.runs:
+        p._p.remove(r._r)
+
+    if text:
+        run = p.add_run(text)
+        run.bold = bold
+        run.font.size = Pt(tamanho_fonte)
+
+
+def _preencher_linhas_tabela(
+    tbl: Table,
+    template_tr,
+    passageiros: List[Dict[str, Any]],
+    linhas_em_branco: int,
+    tamanho_fonte: int,
+    num_id: Optional[str] = None,
+) -> None:
+    """Popula uma tabela com os passageiros informados e linhas numeradas em branco."""
+    for p_data in passageiros:
+        new_tr = copy.deepcopy(template_tr)
+        tbl._tbl.append(new_tr)
+        row = tbl.rows[-1]
+
+        # Coluna 0: N (usa exclusivamente a numeração nativa "1.", "2." do Word)
+        _set_cell(row.cells[0], "", tamanho_fonte, align=WD_ALIGN_PARAGRAPH.CENTER, num_id=num_id)
+
+        # Coluna 1: HRS (Hora do Atendimento)
+        _set_cell(row.cells[1], p_data.get("hora", ""), tamanho_fonte, align=WD_ALIGN_PARAGRAPH.CENTER)
+
+        # Coluna 2: PACIENTE
+        tipo = p_data.get("tipo", "").lower()
+        nome = p_data.get("nome", "").strip()
+        if tipo == "acompanhante":
+            nome_sem_prefixo = re.sub(r'^(?:ACOMPANHANTE|ACOMP\.?)\s*', '', nome, flags=re.IGNORECASE).strip()
+            if not nome_sem_prefixo or nome_sem_prefixo == "-":
+                pac_text = "ACOMP."
+            else:
+                pac_text = f"ACOMP. {nome_sem_prefixo}"
+        else:
+            pac_text = nome
+        _set_cell(row.cells[2], pac_text, tamanho_fonte, align=WD_ALIGN_PARAGRAPH.LEFT)
+
+        # Coluna 3: CONTATO (Em branco ou 'VOLTA' se passageiro somente de volta)
+        if p_data.get("is_volta_only", False):
+            _set_cell(row.cells[3], "VOLTA", tamanho_fonte, align=WD_ALIGN_PARAGRAPH.CENTER, bold=True)
+        else:
+            _set_cell(row.cells[3], "", tamanho_fonte, align=WD_ALIGN_PARAGRAPH.CENTER)
+
+        # Coluna 4: CLINICA (Estabelecimento)
+        clinica = p_data.get("estabelecimento", "").strip()
+        if "SANTA CASA DE MONTES CLAROS" in clinica.upper() and "IRMANDADE" in clinica.upper():
+            clinica = "SANTA CASA DE MONTES CLAROS"
+        _set_cell(row.cells[4], clinica, tamanho_fonte, align=WD_ALIGN_PARAGRAPH.LEFT)
+
+        # Colunas 5, 6, 7: PROCEDIMENTO, C, LOCAL (Em branco)
+        _set_cell(row.cells[5], "", tamanho_fonte, align=WD_ALIGN_PARAGRAPH.CENTER)
+        _set_cell(row.cells[6], "", tamanho_fonte, align=WD_ALIGN_PARAGRAPH.CENTER)
+        _set_cell(row.cells[7], "", tamanho_fonte, align=WD_ALIGN_PARAGRAPH.LEFT)
+
+    for _ in range(linhas_em_branco):
+        new_tr = copy.deepcopy(template_tr)
+        tbl._tbl.append(new_tr)
+        row = tbl.rows[-1]
+        for idx, cell in enumerate(row.cells):
+            cell_align = WD_ALIGN_PARAGRAPH.CENTER if idx == 0 else WD_ALIGN_PARAGRAPH.LEFT
+            _set_cell(cell, "", tamanho_fonte, align=cell_align, num_id=num_id if idx == 0 else None)
+
+
+def _inserir_antes_sectpr(doc: docx.Document, elemento) -> None:
+    """Insere um elemento XML no corpo do documento preservando o <w:sectPr> no final."""
+    body = doc._body._body
+    sect_pr = body.sectPr
+    if sect_pr is not None:
+        sect_pr.addprevious(elemento)
+    else:
+        body.append(elemento)
+
 
 def gerar_documento_word(
     dados_viagem: Dict[str, Any],
     template_path: str,
     output_path: str,
     linhas_em_branco_extras: int = 3,
-    tamanho_fonte_tabela: int = 12
+    tamanho_fonte_tabela: int = 12,
+    viagens_extras: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
     """
     Gera o documento Word preenchido com base no template e dados extraídos.
@@ -21,6 +238,9 @@ def gerar_documento_word(
     - Ajusta a altura das linhas limpando parágrafos extras.
     - Aplica o tamanho de fonte 12 na tabela.
     - Preserva o cabeçalho e rodapé oficiais centralizados.
+    - Quando informado em `viagens_extras`, acrescenta uma nova folha por veículo
+      (ex.: Van, Carro Pequeno) com o mesmo design, alterando apenas o título e a
+      quantidade de lugares numerados na tabela.
     """
     if not os.path.exists(template_path):
         raise FileNotFoundError(f"Arquivo modelo não encontrado: {template_path}")
@@ -37,137 +257,109 @@ def gerar_documento_word(
     while len(doc.paragraphs) > 0 and not doc.paragraphs[0].text.strip():
         doc._body._element.remove(doc.paragraphs[0]._p)
 
-    # Atualiza os parágrafos de título no corpo do documento (centralizados e com espaço simples)
-    if len(doc.paragraphs) > 0:
-        p1 = doc.paragraphs[0]
-        p1.text = f"VIAGEM DE {destino} {data_viagem} {dia_semana}"
-        p1.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        for r in p1.runs:
-            r.bold = True
-            r.font.size = Pt(16)
-            
-    if len(doc.paragraphs) > 1:
-        p2 = doc.paragraphs[1]
-        p2.text = f"SAÍDA - {hora_saida} HRS DO POSTO DE SAUDE"
-        p2.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        # Remove tabulações antigas do XML para garantir alinhamento central perfeito
-        for tabs in p2._p.xpath(".//w:tabs"):
-            tabs.getparent().remove(tabs)
-        for r in p2.runs:
-            r.bold = True
-            r.font.size = Pt(16)
-
-    # 2. Preenche a tabela
+    # 2. Valida tabela e guarda protótipos para eventuais folhas adicionais
     if not doc.tables:
         raise ValueError("O documento modelo não contém nenhuma tabela.")
 
     tbl = doc.tables[0]
-    
-    # Prepara o molde da linha mantendo formatação original
-    if len(tbl.rows) > 1:
-        template_tr = copy.deepcopy(tbl.rows[1]._tr)
-    else:
-        template_tr = copy.deepcopy(tbl.rows[0]._tr)
-
-    # Remove altura fixa forçada para que a altura se ajuste naturalmente ao conteúdo
-    trPr = template_tr.xpath(".//w:trPr")
-    if trPr:
-        for h in trPr[0].xpath(".//w:trHeight"):
-            trPr[0].remove(h)
-
-    # Limpa parágrafos extras de cada célula do molde para evitar linhas vazias
-    for tc in template_tr.xpath(".//w:tc"):
-        p_elements = tc.xpath(".//w:p")
-        # Mantém apenas o primeiro parágrafo
-        for p_elem in p_elements[1:]:
-            tc.remove(p_elem)
-        # Limpa o texto do primeiro parágrafo
-        first_p = tc.xpath(".//w:p")[0]
-        for r in first_p.xpath(".//w:r"):
-            first_p.remove(r)
+    template_tr = _preparar_molde_linha(tbl)
+    num_id_origem = _extrair_num_id_template(template_tr)
 
     # Remove todas as linhas de dados antigas, mantendo apenas o cabeçalho (linha 0)
     for r in tbl.rows[1:]:
         tbl._tbl.remove(r._tr)
 
-    # Função auxiliar para configurar a célula com apenas 1 parágrafo limpo
-    def set_cell(cell, text: str, align=WD_ALIGN_PARAGRAPH.LEFT, bold: bool = False):
-        while len(cell.paragraphs) > 1:
-            p_elem = cell.paragraphs[-1]._p
-            cell._tc.remove(p_elem)
+    # Captura protótipo limpo da tabela (somente cabeçalho) e dos parágrafos de cabeçalho
+    tbl_proto_elm = copy.deepcopy(tbl._tbl)
+    p_title_proto = copy.deepcopy(doc.paragraphs[0]._p) if len(doc.paragraphs) > 0 else None
+    p_sub_proto = copy.deepcopy(doc.paragraphs[1]._p) if len(doc.paragraphs) > 1 else None
+    p_spacer_proto = copy.deepcopy(doc.paragraphs[2]._p) if len(doc.paragraphs) > 2 else None
 
-        if not cell.paragraphs:
-            cell.add_paragraph()
-        
-        p = cell.paragraphs[0]
-        p.alignment = align
-        p.paragraph_format.space_before = Pt(0)
-        p.paragraph_format.space_after = Pt(0)
-        p.paragraph_format.line_spacing = 1.0
+    # Atualiza os parágrafos de título da folha principal (ônibus)
+    if len(doc.paragraphs) > 0:
+        _configurar_paragrafo_titulo(
+            doc.paragraphs[0],
+            f"VIAGEM DE {destino} {data_viagem} {dia_semana}",
+        )
 
-        # Remove runs existentes
-        for r in p.runs:
-            p._p.remove(r._r)
+    if len(doc.paragraphs) > 1:
+        _configurar_paragrafo_titulo(
+            doc.paragraphs[1],
+            f"SAÍDA - {hora_saida} HRS DO POSTO DE SAUDE",
+            remover_tabs=True,
+        )
 
-        if text:
-            run = p.add_run(text)
-            run.bold = bold
-            run.font.size = Pt(tamanho_fonte_tabela)
+    # Preenche a tabela principal
+    _preencher_linhas_tabela(
+        tbl,
+        template_tr,
+        passageiros=passageiros,
+        linhas_em_branco=linhas_em_branco_extras,
+        tamanho_fonte=tamanho_fonte_tabela,
+    )
 
-    # Preenche cada passageiro
-    for p_data in passageiros:
-        new_tr = copy.deepcopy(template_tr)
-        tbl._tbl.append(new_tr)
-        row = tbl.rows[-1]
+    # 3. Acrescenta folhas adicionais (Van, Carro Pequeno, etc.) com o mesmo design
+    for extra in (viagens_extras or []):
+        nome_extra = str(extra.get("nome", "")).strip().upper()
+        if not nome_extra:
+            raise ValueError("O nome da viagem adicional não pode ficar vazio.")
 
-        # Coluna 0: N (Deixa o texto vazio para usar exclusivamente a numeração nativa "1.", "2." do Word)
-        set_cell(row.cells[0], "", align=WD_ALIGN_PARAGRAPH.CENTER)
+        try:
+            lugares = int(extra.get("lugares", 0))
+        except (TypeError, ValueError):
+            raise ValueError(f"Quantidade de lugares inválida para '{nome_extra}'.")
 
-        # Coluna 1: HRS (Hora do Atendimento)
-        set_cell(row.cells[1], p_data.get("hora", ""), align=WD_ALIGN_PARAGRAPH.CENTER)
+        if lugares <= 0:
+            raise ValueError(f"A quantidade de lugares para '{nome_extra}' deve ser maior que zero.")
 
-        # Coluna 2: PACIENTE
-        tipo = p_data.get("tipo", "").lower()
-        nome = p_data.get("nome", "").strip()
-        if tipo == "acompanhante":
-            # Remove qualquer prefixo existente como "ACOMPANHANTE", "ACOMP." ou "ACOMP"
-            nome_sem_prefixo = re.sub(r'^(?:ACOMPANHANTE|ACOMP\.?)\s*', '', nome, flags=re.IGNORECASE).strip()
-            if not nome_sem_prefixo or nome_sem_prefixo == "-":
-                pac_text = "ACOMP."
-            else:
-                pac_text = f"ACOMP. {nome_sem_prefixo}"
+        novo_num_id = _criar_num_id_reiniciado(doc, num_id_origem)
+
+        # Título da folha extra com quebra de página
+        if p_title_proto is not None:
+            new_p_title_elm = copy.deepcopy(p_title_proto)
+            _inserir_antes_sectpr(doc, new_p_title_elm)
+            p_extra_title = Paragraph(new_p_title_elm, doc._body)
         else:
-            pac_text = nome
-        set_cell(row.cells[2], pac_text, align=WD_ALIGN_PARAGRAPH.LEFT)
+            p_extra_title = doc.add_paragraph()
 
-        # Coluna 3: CONTATO (Em branco ou 'VOLTA' se passageiro somente de volta)
-        if p_data.get("is_volta_only", False):
-            set_cell(row.cells[3], "VOLTA", align=WD_ALIGN_PARAGRAPH.CENTER, bold=True)
+        _configurar_paragrafo_titulo(
+            p_extra_title,
+            f"VIAGEM DE {destino} {data_viagem} {nome_extra} - {dia_semana}",
+            quebra_pagina=True,
+        )
+
+        # Subtítulo de saída (mesmo padrão da viagem principal)
+        if p_sub_proto is not None:
+            new_p_sub_elm = copy.deepcopy(p_sub_proto)
+            _inserir_antes_sectpr(doc, new_p_sub_elm)
+            p_extra_sub = Paragraph(new_p_sub_elm, doc._body)
         else:
-            set_cell(row.cells[3], "", align=WD_ALIGN_PARAGRAPH.CENTER)
+            p_extra_sub = doc.add_paragraph()
 
-        # Coluna 4: CLINICA (Estabelecimento)
-        clinica = p_data.get("estabelecimento", "").strip()
-        if "SANTA CASA DE MONTES CLAROS" in clinica.upper() and "IRMANDADE" in clinica.upper():
-            clinica = "SANTA CASA DE MONTES CLAROS"
-        set_cell(row.cells[4], clinica, align=WD_ALIGN_PARAGRAPH.LEFT)
+        _configurar_paragrafo_titulo(
+            p_extra_sub,
+            f"SAÍDA - {hora_saida} HRS DO POSTO DE SAUDE",
+            remover_tabs=True,
+        )
 
-        # Coluna 5: PROCEDIMENTO (Em branco)
-        set_cell(row.cells[5], "", align=WD_ALIGN_PARAGRAPH.CENTER)
+        # Parágrafo espaçador antes da tabela (mesmo padrão do modelo_base.docx)
+        if p_spacer_proto is not None:
+            new_p_spacer_elm = copy.deepcopy(p_spacer_proto)
+            _inserir_antes_sectpr(doc, new_p_spacer_elm)
 
-        # Coluna 6: C (Em branco)
-        set_cell(row.cells[6], "", align=WD_ALIGN_PARAGRAPH.CENTER)
+        # Tabela clonada com as mesmas colunas/bordas e N lugares numerados de 1 até lugares
+        new_tbl_elm = copy.deepcopy(tbl_proto_elm)
+        _inserir_antes_sectpr(doc, new_tbl_elm)
+        new_tbl = Table(new_tbl_elm, doc._body)
 
-        # Coluna 7: LOCAL (Em branco)
-        set_cell(row.cells[7], "", align=WD_ALIGN_PARAGRAPH.LEFT)
-
-    # 3. Adiciona linhas extras em branco no final para anotações manuais se necessário
-    for _ in range(linhas_em_branco_extras):
-        new_tr = copy.deepcopy(template_tr)
-        tbl._tbl.append(new_tr)
-        row = tbl.rows[-1]
-        for cell in row.cells:
-            set_cell(cell, "")
+        _preencher_linhas_tabela(
+            new_tbl,
+            template_tr,
+            passageiros=[],
+            linhas_em_branco=lugares,
+            tamanho_fonte=tamanho_fonte_tabela,
+            num_id=novo_num_id,
+        )
 
     # Garante que o diretório de destino exista
     out_dir = os.path.dirname(output_path)
