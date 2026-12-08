@@ -1,6 +1,10 @@
 import os
 import re
 import copy
+import shutil
+import subprocess
+import sys
+import tempfile
 from typing import Dict, Any, List, Optional
 import docx
 from docx.enum.table import WD_TABLE_ALIGNMENT
@@ -16,7 +20,7 @@ DEFAULT_CARRO_LUGARES = 6
 DEFAULT_VAN_NOME = "VAN"
 DEFAULT_VAN_LUGARES = 15
 DEFAULT_ONIBUS_NOME = "ÔNIBUS"
-DEFAULT_ONIBUS_LUGARES = 46
+DEFAULT_ONIBUS_LUGARES = 26
 
 VEICULOS_PADRAO = {
     DEFAULT_ONIBUS_NOME: DEFAULT_ONIBUS_LUGARES,
@@ -395,9 +399,10 @@ def gerar_documento_word(
         else:
             p_extra_title = doc.add_paragraph()
 
+        destino_extra = " ".join(str(extra.get("destino", "")).split()).upper() or destino
         _configurar_paragrafo_titulo(
             p_extra_title,
-            f"VIAGEM DE {destino} {data_viagem} {nome_extra} - {dia_semana}",
+            f"VIAGEM DE {destino_extra} {data_viagem} {nome_extra} - {dia_semana}",
             quebra_pagina=True,
         )
 
@@ -425,11 +430,13 @@ def gerar_documento_word(
         _inserir_antes_sectpr(doc, new_tbl_elm)
         new_tbl = Table(new_tbl_elm, doc._body)
 
+        pacs_extra = list(extra.get("passageiros") or [])[:lugares]
+        linhas_branco_extra = max(0, lugares - len(pacs_extra))
         _preencher_linhas_tabela(
             new_tbl,
             template_tr,
-            passageiros=[],
-            linhas_em_branco=lugares,
+            passageiros=pacs_extra,
+            linhas_em_branco=linhas_branco_extra,
             tamanho_fonte=tamanho_fonte_tabela,
             num_id=novo_num_id,
         )
@@ -442,3 +449,125 @@ def gerar_documento_word(
 
     doc.save(output_path)
     return output_path
+
+
+def _encontrar_libreoffice() -> Optional[str]:
+    for nome in ("soffice", "libreoffice"):
+        encontrado = shutil.which(nome)
+        if encontrado:
+            return encontrado
+    if sys.platform.startswith("win"):
+        candidatos = [
+            r"C:\Program Files\LibreOffice\program\soffice.exe",
+            r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+        ]
+        for cand in candidatos:
+            if os.path.isfile(cand):
+                return cand
+    elif sys.platform == "darwin":
+        cand = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def converter_docx_para_pdf(docx_path: str, pdf_path: str) -> str:
+    """
+    Converte um arquivo Word (.docx) em PDF preservando o layout oficial.
+    No Windows, tenta primeiro via automação COM do Microsoft Word (cscript/VBScript,
+    compatível com Windows 7/8/10/11 sem dependências extras) e, como fallback,
+    utiliza o LibreOffice (soffice --headless).
+    """
+    abs_docx = os.path.abspath(docx_path)
+    abs_pdf = os.path.abspath(pdf_path)
+    if not os.path.isfile(abs_docx):
+        raise FileNotFoundError(f"Arquivo Word não encontrado para conversão: {abs_docx}")
+
+    out_dir = os.path.dirname(abs_pdf)
+    if out_dir and not os.path.exists(out_dir):
+        os.makedirs(out_dir, exist_ok=True)
+
+    if os.path.exists(abs_pdf):
+        os.remove(abs_pdf)
+
+    # 1. Windows: tenta Microsoft Word via VBScript nativo (cscript)
+    if sys.platform.startswith("win"):
+        fd, vbs_path = tempfile.mkstemp(suffix=".vbs", prefix="docx2pdf_")
+        os.close(fd)
+        try:
+            vbs_code = (
+                'On Error Resume Next\n'
+                'Set word = CreateObject("Word.Application")\n'
+                'If Err.Number <> 0 Or word Is Nothing Then\n'
+                '    WScript.StdErr.WriteLine "WORD_NOT_FOUND"\n'
+                '    WScript.Quit 2\n'
+                'End If\n'
+                'word.Visible = False\n'
+                'word.DisplayAlerts = 0\n'
+                'Set doc = word.Documents.Open(WScript.Arguments(0), False, True)\n'
+                'If Err.Number <> 0 Or doc Is Nothing Then\n'
+                '    WScript.StdErr.WriteLine "OPEN_ERROR: " & Err.Description\n'
+                '    word.Quit 0\n'
+                '    WScript.Quit 3\n'
+                'End If\n'
+                'doc.ExportAsFixedFormat WScript.Arguments(1), 17\n'
+                'If Err.Number <> 0 Then\n'
+                '    Err.Clear\n'
+                '    doc.SaveAs WScript.Arguments(1), 17\n'
+                'End If\n'
+                'If Err.Number <> 0 Then\n'
+                '    WScript.StdErr.WriteLine "EXPORT_ERROR: " & Err.Description\n'
+                '    doc.Close 0\n'
+                '    word.Quit 0\n'
+                '    WScript.Quit 4\n'
+                'End If\n'
+                'doc.Close 0\n'
+                'word.Quit 0\n'
+            )
+            with open(vbs_path, "w", encoding="cp1252", errors="replace") as f:
+                f.write(vbs_code)
+
+            flags = 0x08000000  # CREATE_NO_WINDOW
+            res = subprocess.run(
+                ["cscript.exe", "//nologo", vbs_path, abs_docx, abs_pdf],
+                capture_output=True,
+                text=True,
+                creationflags=flags,
+                timeout=120,
+            )
+            if res.returncode == 0 and os.path.isfile(abs_pdf):
+                return abs_pdf
+            if res.returncode not in (2,):
+                err_txt = (res.stderr or res.stdout or "").strip()
+                if err_txt and "WORD_NOT_FOUND" not in err_txt:
+                    # Tenta LibreOffice antes de falhar definitivamente
+                    pass
+        finally:
+            if os.path.exists(vbs_path):
+                try:
+                    os.remove(vbs_path)
+                except Exception:
+                    pass
+
+    # 2. Fallback: LibreOffice (Windows, Linux, macOS)
+    soffice_bin = _encontrar_libreoffice()
+    if soffice_bin:
+        kwargs: Dict[str, Any] = {"capture_output": True, "text": True, "timeout": 120}
+        if sys.platform.startswith("win"):
+            kwargs["creationflags"] = 0x08000000
+        res_lo = subprocess.run(
+            [soffice_bin, "--headless", "--convert-to", "pdf", "--outdir", out_dir, abs_docx],
+            **kwargs,
+        )
+        if res_lo.returncode == 0:
+            esperado = os.path.join(out_dir, os.path.splitext(os.path.basename(abs_docx))[0] + ".pdf")
+            if os.path.isfile(esperado):
+                if os.path.abspath(esperado) != abs_pdf:
+                    shutil.move(esperado, abs_pdf)
+                return abs_pdf
+
+    raise RuntimeError(
+        "Não foi possível gerar o PDF porque nem o Microsoft Word nem o LibreOffice "
+        "foram encontrados neste computador.\n"
+        "Você pode gerar normalmente o arquivo Word (.docx) ou instalar o Word/LibreOffice."
+    )

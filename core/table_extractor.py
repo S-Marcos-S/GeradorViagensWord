@@ -147,6 +147,11 @@ def classificar_cabecalho_coluna(texto: str) -> Optional[str]:
     for chave, campo in _SUBSTRING_ALIASES:
         if chave in norm:
             return campo
+    tokens = set(norm.split())
+    if tokens & {"tel", "cel", "zap"}:
+        return "contato"
+    if tokens & {"hrs", "hr"}:
+        return "hora"
     return None
 
 

@@ -2,7 +2,8 @@ import os
 import sys
 import subprocess
 import argparse
-from typing import Optional, List, Dict, Any
+import tempfile
+from typing import Optional, List, Dict, Any, Tuple
 
 # Adiciona o diretório atual ao path para importar core
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -16,6 +17,7 @@ from core.viagem_parser import (
 )
 from core.word_generator import (
     gerar_documento_word,
+    converter_docx_para_pdf,
     DEFAULT_CARRO_NOME,
     DEFAULT_CARRO_LUGARES,
     DEFAULT_VAN_NOME,
@@ -38,16 +40,43 @@ def get_resource_path(relative_path: str) -> str:
         base_path = CURRENT_DIR
     return os.path.join(base_path, relative_path)
 
+def distribuir_passageiros_excedentes(
+    passageiros_todos: List[Dict[str, Any]],
+    vagas_principal: int,
+    alvo_total: int,
+    viagens_extras: List[Dict[str, Any]],
+) -> Tuple[int, List[Dict[str, Any]], int]:
+    """
+    Distribui os passageiros além de `vagas_principal` (até `alvo_total`) sequencialmente
+    entre os veículos em `viagens_extras`.
+    Retorna `(qtd_principal, extras_atualizados, qtd_de_fora)`.
+    """
+    qtd_principal = min(vagas_principal, alvo_total, len(passageiros_todos))
+    excedentes = list(passageiros_todos[qtd_principal:alvo_total])
+    cursor = 0
+    extras_atualizados: List[Dict[str, Any]] = []
+    for ext in viagens_extras:
+        novo_ext = dict(ext)
+        cap = int(novo_ext.get("lugares", 0))
+        alocados = excedentes[cursor:cursor + cap] if cap > 0 else []
+        novo_ext["passageiros"] = alocados
+        cursor += len(alocados)
+        extras_atualizados.append(novo_ext)
+    sobra = max(0, len(excedentes) - cursor)
+    return qtd_principal, extras_atualizados, sobra
+
+
 def processar_arquivo(
     file_path: str,
     output_dir: Optional[str] = None,
     template_path: Optional[str] = None,
     viagens_extras: Optional[List[Dict[str, Any]]] = None,
     dados_override: Optional[Dict[str, Any]] = None,
+    formato: str = "docx",
 ) -> str:
     """
     Função principal de processamento de um documento (PDF, Word, Excel, CSV ou XPS)
-    para gerar a lista de viagem em Word (.docx).
+    para gerar a lista de viagem em Word (.docx) ou PDF (.pdf).
     """
     if not os.path.isfile(file_path):
         raise FileNotFoundError(f"Arquivo não encontrado: {file_path}")
@@ -71,9 +100,25 @@ def processar_arquivo(
         output_dir = os.path.dirname(os.path.abspath(file_path))
 
     output_filename = dados["filename_sugerido"]
-    output_path = os.path.join(output_dir, output_filename)
+    formato_norm = (formato or "docx").strip().lower()
 
-    # Gera o documento Word
+    if formato_norm == "pdf":
+        base_nome = os.path.splitext(output_filename)[0]
+        pdf_output_path = os.path.join(output_dir, f"{base_nome}.pdf")
+        fd, temp_docx = tempfile.mkstemp(suffix=".docx", prefix="viagem_tmp_")
+        os.close(fd)
+        try:
+            gerar_documento_word(dados, template_path, temp_docx, viagens_extras=viagens_extras)
+            converter_docx_para_pdf(temp_docx, pdf_output_path)
+            return pdf_output_path
+        finally:
+            if os.path.exists(temp_docx):
+                try:
+                    os.remove(temp_docx)
+                except Exception:
+                    pass
+
+    output_path = os.path.join(output_dir, output_filename)
     gerar_documento_word(dados, template_path, output_path, viagens_extras=viagens_extras)
     return output_path
 
@@ -102,8 +147,8 @@ def iniciar_gui():
 
     root = tk.Tk()
     root.title(f"Gerador de Listas de Viagens - Word (v{VERSION})")
-    root.geometry("740x730")
-    root.minsize(650, 680)
+    root.geometry("790x740")
+    root.minsize(700, 680)
 
     # Cores e Estilo
     bg_color = "#f4f6f9"
@@ -129,6 +174,9 @@ def iniciar_gui():
 
     style.configure("Action.TButton", font=("Segoe UI", 11, "bold"), background=primary_color, foreground="white", borderwidth=0, padding=10)
     style.map("Action.TButton", background=[("active", "#1e40af"), ("disabled", "#9ca3af")])
+
+    style.configure("PdfAction.TButton", font=("Segoe UI", 11, "bold"), background="#b91c1c", foreground="white", borderwidth=0, padding=10)
+    style.map("PdfAction.TButton", background=[("active", "#991b1b"), ("disabled", "#9ca3af")])
 
     style.configure("Secondary.TButton", font=("Segoe UI", 9), background="#e2e8f0", foreground=text_color, padding=5)
     style.map("Secondary.TButton", background=[("active", "#cbd5e1")])
@@ -156,13 +204,6 @@ def iniciar_gui():
 
     lbl_title = ttk.Label(header_text_frame, text="Gerador de Listas de Viagens", style="Title.TLabel")
     lbl_title.pack(anchor="w")
-
-    lbl_sub = ttk.Label(
-        header_text_frame,
-        text=f"Converte listas em PDF, Word, Excel ou XPS para o modelo oficial em Word (.docx) • v{VERSION}",
-        style="Subtitle.TLabel"
-    )
-    lbl_sub.pack(anchor="w")
 
     def abrir_janela_atualizacao():
         import threading
@@ -481,6 +522,10 @@ def iniciar_gui():
         dia_sem, nome_arq = calcular_dia_e_nome_arquivo(destino_var.get(), data_var.get())
         lbl_dia_v.config(text=f"({dia_sem})")
         lbl_nome_arq_v.config(text=nome_arq)
+        dest_padrao = destino_var.get().strip().upper()
+        for cfg in extra_configs:
+            if not cfg["destino_manual"]["flag"]:
+                cfg["destino"].set(dest_padrao)
 
     destino_var.trace_add("write", atualizar_resumo_nome_arquivo)
     data_var.trace_add("write", atualizar_resumo_nome_arquivo)
@@ -500,17 +545,30 @@ def iniciar_gui():
     extra_grid = tk.Frame(card_extra, bg=card_bg)
     extra_grid.pack(fill="x")
     extra_grid.columnconfigure(2, weight=1)
+    extra_grid.columnconfigure(4, weight=1)
 
     extra_configs = []
 
     def criar_linha_veiculo_extra(row_idx: int, label_check: str, default_nome: str, default_lugares: int):
         ativo_var = tk.BooleanVar(value=False)
         nome_var = tk.StringVar(value=default_nome)
+        destino_extra_var = tk.StringVar(value="")
         lugares_var = tk.StringVar(value=str(default_lugares))
+        destino_manual = {"flag": False}
 
         entry_nome = tk.Entry(
             extra_grid,
             textvariable=nome_var,
+            width=15,
+            font=("Segoe UI", 10),
+            bg="#f8fafc",
+            disabledbackground="#f1f5f9",
+            disabledforeground="#94a3b8",
+        )
+        entry_destino = tk.Entry(
+            extra_grid,
+            textvariable=destino_extra_var,
+            width=16,
             font=("Segoe UI", 10),
             bg="#f8fafc",
             disabledbackground="#f1f5f9",
@@ -521,17 +579,28 @@ def iniciar_gui():
             from_=1,
             to=99,
             textvariable=lugares_var,
-            width=5,
+            width=4,
             font=("Segoe UI", 10),
             bg="#f8fafc",
             disabledbackground="#f1f5f9",
             disabledforeground="#94a3b8",
         )
 
+        def ao_editar_destino(_event=None):
+            if destino_extra_var.get().strip():
+                destino_manual["flag"] = True
+            else:
+                destino_manual["flag"] = False
+
+        entry_destino.bind("<KeyRelease>", ao_editar_destino)
+
         def atualizar_estado():
             estado = "normal" if ativo_var.get() else "disabled"
             entry_nome.config(state=estado)
+            entry_destino.config(state=estado)
             spin_lugares.config(state=estado)
+            if ativo_var.get() and not destino_extra_var.get().strip():
+                destino_extra_var.set(destino_var.get().strip().upper())
 
         chk = tk.Checkbutton(
             extra_grid,
@@ -545,21 +614,24 @@ def iniciar_gui():
             selectcolor="white",
             cursor="hand2",
         )
-        chk.grid(row=row_idx, column=0, sticky="w", padx=(0, 10), pady=4)
+        chk.grid(row=row_idx, column=0, sticky="w", padx=(0, 8), pady=4)
 
-        lbl_nome = ttk.Label(extra_grid, text="Título/Nome:", style="CardBody.TLabel")
-        lbl_nome.grid(row=row_idx, column=1, sticky="w", padx=(0, 5), pady=4)
-        entry_nome.grid(row=row_idx, column=2, sticky="ew", padx=(0, 12), pady=4, ipady=2)
+        ttk.Label(extra_grid, text="Nome:", style="CardBody.TLabel").grid(row=row_idx, column=1, sticky="w", padx=(0, 4), pady=4)
+        entry_nome.grid(row=row_idx, column=2, sticky="ew", padx=(0, 10), pady=4, ipady=2)
 
-        lbl_lug = ttk.Label(extra_grid, text="Lugares:", style="CardBody.TLabel")
-        lbl_lug.grid(row=row_idx, column=3, sticky="w", padx=(0, 5), pady=4)
-        spin_lugares.grid(row=row_idx, column=4, sticky="w", pady=4, ipady=2)
+        ttk.Label(extra_grid, text="Destino:", style="CardBody.TLabel").grid(row=row_idx, column=3, sticky="w", padx=(0, 4), pady=4)
+        entry_destino.grid(row=row_idx, column=4, sticky="ew", padx=(0, 10), pady=4, ipady=2)
+
+        ttk.Label(extra_grid, text="Lugares:", style="CardBody.TLabel").grid(row=row_idx, column=5, sticky="w", padx=(0, 4), pady=4)
+        spin_lugares.grid(row=row_idx, column=6, sticky="w", pady=4, ipady=2)
 
         atualizar_estado()
         extra_configs.append({
             "label": label_check,
             "ativo": ativo_var,
             "nome": nome_var,
+            "destino": destino_extra_var,
+            "destino_manual": destino_manual,
             "lugares": lugares_var,
         })
 
@@ -569,7 +641,7 @@ def iniciar_gui():
 
     lbl_extra_hint = tk.Label(
         card_extra,
-        text="Marque para incluir folhas adicionais com o mesmo modelo da viagem principal (pode editar título e lugares).",
+        text="Marque para incluir folhas adicionais com o mesmo modelo da viagem principal (pode editar nome, destino e lugares).",
         bg=card_bg,
         fg=muted_color,
         font=("Segoe UI", 8, "italic"),
@@ -697,7 +769,8 @@ def iniciar_gui():
             lbl_total_v.config(text=f"(de {total_disp} no arquivo)")
             lbl_cols_v.config(text=_formatar_resumo_colunas(extracted_data))
             btn_gerar.config(state="normal")
-            status_var.set("Colunas atualizadas! Clique em 'Gerar Documento Word'.")
+            btn_gerar_pdf.config(state="normal")
+            status_var.set("Colunas atualizadas! Escolha gerar em Word ou PDF.")
             modal.destroy()
             if not tinha_nome:
                 perguntar_configuracao_veiculo()
@@ -799,13 +872,6 @@ def iniciar_gui():
             if qtd_n < 0 or qtd_n > total_disp:
                 messagebox.showwarning("Atenção", f"A quantidade de passageiros deve estar entre 0 e {total_disp}.", parent=modal)
                 return
-            if qtd_n > vagas_n:
-                messagebox.showwarning(
-                    "Atenção",
-                    f"A quantidade de passageiros ({qtd_n}) não pode ultrapassar as vagas do veículo ({vagas_n}).",
-                    parent=modal,
-                )
-                return
 
             veiculo_principal_var.set(nome_veic)
             vagas_principal_var.set(str(vagas_n))
@@ -814,7 +880,7 @@ def iniciar_gui():
                 extracted_data,
                 veiculo_titulo=nome_veic,
                 vagas_veiculo=vagas_n,
-                qtd_passageiros=qtd_n,
+                qtd_passageiros=min(qtd_n, vagas_n),
             )
             extracted_data.clear()
             extracted_data.update(atualizado)
@@ -840,6 +906,10 @@ def iniciar_gui():
             lbl_cols_v.config(text=_formatar_resumo_colunas(dados))
             lbl_nome_arq_v.config(text=dados["filename_sugerido"])
 
+            for cfg in extra_configs:
+                cfg["destino_manual"]["flag"] = False
+                cfg["destino"].set(dados["destino"])
+
             if dados.get("formato_origem") == "tabela_generica":
                 total_disp = int(dados.get("total_disponiveis", 0))
                 combo_veiculo.config(state="normal")
@@ -862,6 +932,7 @@ def iniciar_gui():
 
             if dados.get("formato_origem") == "tabela_generica" and "nome" not in dados.get("mapeamento_colunas", {}):
                 btn_gerar.config(state="disabled")
+                btn_gerar_pdf.config(state="disabled")
                 status_var.set("Selecione a coluna de Nome/Paciente para continuar.")
                 messagebox.showinfo(
                     "Mapear Colunas",
@@ -871,7 +942,8 @@ def iniciar_gui():
                 abrir_mapeamento_colunas()
             else:
                 btn_gerar.config(state="normal")
-                status_var.set("Arquivo analisado com sucesso! Confira os dados e clique em 'Gerar Documento Word'.")
+                btn_gerar_pdf.config(state="normal")
+                status_var.set("Arquivo analisado com sucesso! Confira os dados e escolha gerar em Word ou PDF.")
                 if dados.get("formato_origem") == "tabela_generica":
                     perguntar_configuracao_veiculo()
         except Exception as e:
@@ -922,9 +994,11 @@ def iniciar_gui():
         content_frame = tk.Frame(dialog, bg=bg_color, padx=20, pady=20)
         content_frame.pack(fill="both", expand=True)
 
+        eh_pdf = output_file.lower().endswith(".pdf")
+        titulo_modal = "Documento PDF Criado com Sucesso!" if eh_pdf else "Documento Word Criado com Sucesso!"
         lbl_t = ttk.Label(
             content_frame,
-            text="Documento Word Criado com Sucesso!",
+            text=titulo_modal,
             style="Title.TLabel",
             font=("Segoe UI", 12, "bold")
         )
@@ -940,7 +1014,14 @@ def iniciar_gui():
         lbl_f.pack(anchor="w", pady=(0, 4))
 
         if viagens_extras:
-            resumo_extras = ", ".join(f"{v['nome']} ({v['lugares']} lugares)" for v in viagens_extras)
+            partes_ext = []
+            for v in viagens_extras:
+                pacs_v = v.get("passageiros") or []
+                if pacs_v:
+                    partes_ext.append(f"{v['nome']} ({len(pacs_v)}/{v['lugares']} lugares)")
+                else:
+                    partes_ext.append(f"{v['nome']} ({v['lugares']} lugares)")
+            resumo_extras = ", ".join(partes_ext)
             lbl_ext = ttk.Label(
                 content_frame,
                 text=f"Folhas extras: {resumo_extras}",
@@ -972,9 +1053,9 @@ def iniciar_gui():
 
         btn_abrir = ttk.Button(
             btn_box,
-            text="📄 Abrir Viagem Gerada",
+            text="📄 Abrir PDF Gerado" if eh_pdf else "📄 Abrir Viagem Gerada",
             command=on_abrir,
-            style="Action.TButton"
+            style="PdfAction.TButton" if eh_pdf else "Action.TButton"
         )
         btn_abrir.pack(side="left", padx=(0, 10))
 
@@ -1000,12 +1081,14 @@ def iniciar_gui():
 
     def coletar_viagens_extras() -> List[Dict[str, Any]]:
         extras = []
+        dest_padrao = destino_var.get().strip().upper()
         for cfg in extra_configs:
             if not cfg["ativo"].get():
                 continue
             nome = cfg["nome"].get().strip().upper()
             if not nome:
                 raise ValueError(f"Informe o título/nome para '{cfg['label']}'.")
+            destino_ext = cfg["destino"].get().strip().upper() or dest_padrao
             lug_raw = cfg["lugares"].get().strip()
             try:
                 lugares = int(lug_raw)
@@ -1013,10 +1096,10 @@ def iniciar_gui():
                 raise ValueError(f"A quantidade de lugares para '{nome}' deve ser um número inteiro.")
             if lugares <= 0:
                 raise ValueError(f"A quantidade de lugares para '{nome}' deve ser maior que zero.")
-            extras.append({"nome": nome, "lugares": lugares})
+            extras.append({"nome": nome, "destino": destino_ext, "lugares": lugares})
         return extras
 
-    def acao_gerar():
+    def acao_gerar(formato: str = "docx"):
         caminho_arquivo = pdf_path_var.get()
         pasta_saida = output_dir_var.get()
         if not caminho_arquivo:
@@ -1026,7 +1109,7 @@ def iniciar_gui():
             messagebox.showwarning("Atenção", "Por favor, selecione a pasta de destino.")
             return
         if extracted_data.get("formato_origem") == "tabela_generica" and "nome" not in extracted_data.get("mapeamento_colunas", {}):
-            messagebox.showwarning("Atenção", "Mapeie a coluna de 'Paciente / Nome' antes de gerar o Word.")
+            messagebox.showwarning("Atenção", "Mapeie a coluna de 'Paciente / Nome' antes de gerar o arquivo.")
             abrir_mapeamento_colunas()
             return
 
@@ -1057,19 +1140,58 @@ def iniciar_gui():
             if qtd_n < 0 or qtd_n > total_disp:
                 messagebox.showwarning("Atenção", f"A quantidade de passageiros deve estar entre 0 e {total_disp}.")
                 return
+
             if qtd_n > vagas_n:
-                messagebox.showwarning(
-                    "Atenção",
-                    f"A quantidade de passageiros ({qtd_n}) não pode ultrapassar as vagas do veículo ({vagas_n}).",
-                )
-                return
+                alvo_total = qtd_n
+            elif qtd_n == vagas_n and total_disp > vagas_n:
+                alvo_total = total_disp
+            else:
+                alvo_total = qtd_n
+
+            if alvo_total > vagas_n:
+                restantes = alvo_total - vagas_n
+                if viagens_extras:
+                    jogar_no_extra = messagebox.askyesno(
+                        "Passageiros Excedentes",
+                        f"A quantidade de passageiros ({alvo_total}) é maior que as poltronas do veículo principal ({vagas_n}).\n"
+                        f"Restam {restantes} passageiro(s).\n\n"
+                        "Deseja jogar os passageiros restantes no(s) veículo(s) adicional(is)?",
+                    )
+                    if jogar_no_extra:
+                        todos_pacs = extracted_data.get("passageiros_todos") or extracted_data.get("passageiros", [])
+                        qtd_n, viagens_extras, sobra = distribuir_passageiros_excedentes(
+                            todos_pacs,
+                            vagas_principal=vagas_n,
+                            alvo_total=alvo_total,
+                            viagens_extras=viagens_extras,
+                        )
+                        if sobra > 0:
+                            messagebox.showwarning(
+                                "Passageiros de Fora",
+                                f"Mesmo completando o(s) veículo(s) adicional(is), ainda ficaram {sobra} passageiro(s) de fora.",
+                            )
+                    else:
+                        qtd_n = min(vagas_n, total_disp)
+                else:
+                    quer_adicionar = messagebox.askyesno(
+                        "Poltronas Insuficientes",
+                        f"A quantidade de passageiros ({alvo_total}) é maior que as poltronas do veículo principal ({vagas_n}).\n"
+                        f"Ficam {restantes} passageiro(s) de fora.\n\n"
+                        "Deseja adicionar uma viagem adicional?",
+                    )
+                    if quer_adicionar:
+                        status_var.set("Marque uma viagem adicional no item 4 e clique novamente em gerar.")
+                        return
+                    qtd_n = min(vagas_n, total_disp)
+
             veiculo_titulo_arg = veic_txt
             vagas_veiculo_arg = vagas_n
             qtd_passageiros_arg = qtd_n
 
         try:
             btn_gerar.config(state="disabled")
-            status_var.set("Gerando documento Word...")
+            btn_gerar_pdf.config(state="disabled")
+            status_var.set("Gerando documento PDF..." if formato == "pdf" else "Gerando documento Word...")
             root.update_idletasks()
 
             dados_finais = reaplicar_dados_viagem(
@@ -1089,22 +1211,43 @@ def iniciar_gui():
                 output_dir=pasta_saida,
                 viagens_extras=viagens_extras,
                 dados_override=dados_finais,
+                formato=formato,
             )
             last_generated_file["path"] = output_file
 
             status_var.set(f"Sucesso! Arquivo gerado: {os.path.basename(output_file)}")
+            btn_abrir_arq.config(text="Abrir PDF Gerado" if formato == "pdf" else "Abrir Documento Word")
             btn_abrir_arq.pack(side="left", padx=(0, 10))
             btn_abrir_pasta.pack(side="left")
 
             mostrar_sucesso_geracao(output_file, viagens_extras=viagens_extras)
         except Exception as e:
-            messagebox.showerror("Erro ao Gerar Documento", f"Ocorreu um erro ao gerar o arquivo Word:\n{e}")
+            messagebox.showerror("Erro ao Gerar Documento", f"Ocorreu um erro ao gerar o arquivo:\n{e}")
             status_var.set("Erro ao gerar o documento.")
         finally:
             btn_gerar.config(state="normal")
+            btn_gerar_pdf.config(state="normal")
 
-    btn_gerar = ttk.Button(btn_frame, text="Gerar Documento Word (.docx)", command=acao_gerar, style="Action.TButton", state="disabled")
-    btn_gerar.pack(fill="x", ipady=4)
+    btn_frame.columnconfigure(0, weight=1)
+    btn_frame.columnconfigure(1, weight=1)
+
+    btn_gerar = ttk.Button(
+        btn_frame,
+        text="Gerar Documento Word (.docx)",
+        command=lambda: acao_gerar("docx"),
+        style="Action.TButton",
+        state="disabled",
+    )
+    btn_gerar.grid(row=0, column=0, sticky="ew", padx=(0, 6), ipady=4)
+
+    btn_gerar_pdf = ttk.Button(
+        btn_frame,
+        text="Gerar Documento PDF (.pdf)",
+        command=lambda: acao_gerar("pdf"),
+        style="PdfAction.TButton",
+        state="disabled",
+    )
+    btn_gerar_pdf.grid(row=0, column=1, sticky="ew", padx=(6, 0), ipady=4)
 
     # Botões auxiliares pós-geração
     pos_frame = tk.Frame(main_frame, bg=bg_color)
@@ -1124,15 +1267,20 @@ def iniciar_gui():
 # ==========================================
 def _parse_extra_cli(spec: str) -> Dict[str, Any]:
     if ":" not in spec:
-        raise ValueError(f"Formato inválido para --extra '{spec}'. Use NOME:LUGARES (ex: 'VAN:15').")
-    nome, lug_str = spec.rsplit(":", 1)
-    nome = nome.strip().upper()
+        raise ValueError(f"Formato inválido para --extra '{spec}'. Use NOME:LUGARES (ex: 'VAN:15' ou 'VAN:15:UBAÍ').")
+    partes = spec.split(":", 2)
+    nome = partes[0].strip().upper()
+    lug_str = partes[1].strip()
+    destino = partes[2].strip().upper() if len(partes) > 2 else ""
     if not nome:
         raise ValueError("O nome da viagem adicional não pode ficar vazio.")
-    lugares = int(lug_str.strip())
+    lugares = int(lug_str)
     if lugares <= 0:
         raise ValueError("A quantidade de lugares deve ser maior que zero.")
-    return {"nome": nome, "lugares": lugares}
+    res: Dict[str, Any] = {"nome": nome, "lugares": lugares}
+    if destino:
+        res["destino"] = destino
+    return res
 
 
 def main():
@@ -1147,7 +1295,7 @@ def main():
         parser.add_argument("output_dir", nargs="?", default=None, help="Pasta de destino (opcional)")
         parser.add_argument("--carro", action="store_true", help="Acrescentar folha de Carro Pequeno (6 lugares)")
         parser.add_argument("--van", action="store_true", help="Acrescentar folha de Van (15 lugares)")
-        parser.add_argument("--onibus", action="store_true", help="Acrescentar folha de Ônibus (46 lugares)")
+        parser.add_argument("--onibus", action="store_true", help="Acrescentar folha de Ônibus (26 lugares)")
         parser.add_argument(
             "--extra",
             action="append",
@@ -1158,6 +1306,7 @@ def main():
         parser.add_argument("--veiculo", default=None, help="Nome do veículo principal (ex: 'VAN', 'ÔNIBUS')")
         parser.add_argument("--vagas", type=int, default=None, help="Quantidade de vagas do veículo principal")
         parser.add_argument("--qtd-passageiros", type=int, default=None, help="Quantidade de passageiros do documento a incluir")
+        parser.add_argument("--pdf", action="store_true", help="Gerar o arquivo final em PDF (.pdf) em vez de Word (.docx)")
         args = parser.parse_args()
 
         viagens_extras = []
@@ -1197,6 +1346,7 @@ def main():
                 output_dir=args.output_dir,
                 viagens_extras=viagens_extras,
                 dados_override=dados_override,
+                formato="pdf" if args.pdf else "docx",
             )
             print(f"Sucesso! Arquivo gerado em: {out_file}")
         except Exception as e:
